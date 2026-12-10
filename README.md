@@ -45,6 +45,17 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## New breeding pairs from cards and the log; update check (version 2.5)
+
+- **A new pair card** sets up the breeding pair when it is imported: the review shows *New breeding pair*, with the
+  male taken from the male's *Származási hely* cage and the female from the female's (the one with the card's birth
+  date). Applying it gives them breeder IDs, takes them off their stock cages and starts the pair on the card's
+  *Behozatal ideje*. If an animal cannot be found, the row says why.
+- **The log works the same way:** an **áthelyezés** that puts a male and a female into an empty cage on the same day
+  sets up the pair.
+- **Update check:** at start the program asks GitHub whether a newer release exists and offers the download page.
+  The version number in the top-right corner shows it too; click it to check again.
+
 ## New look (version 2.4)
 
 The desktop program now uses the phone app's look: a navy header with the mouse logo, white tables on a light grey

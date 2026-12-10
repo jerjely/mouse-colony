@@ -110,8 +110,10 @@ Example row in the file:
     {
       "cage": "II/A/3/e",
       "type": "pair",
-      "males":   [ {"birth": "2025-12-05"} ],
-      "females": [ {"birth": "2025-11-18"}, {"birth": "2025-11-18"} ]
+      "line": "PV-Cre",
+      "arrived": "2026-10-29",
+      "males":   [ {"birth": "2026-07-05", "origin": "II/A/1/a"} ],
+      "females": [ {"birth": "2026-05-06", "origin": "II/A/1/d"} ]
     },
     { "cage": "II/A/1/d", "unreadable": true, "notes": "blurry" }
   ]
@@ -128,6 +130,7 @@ Example row in the file:
 | `sire`, `dam` | Breeder IDs (B001...), only if known |
 | `uncertain` | Field names that were hard to read; those changes start un-ticked |
 | `mice` | Optional per-mouse info by ear mark (e.g. genotyping results) |
+| `males`, `females` | Pair cards only: the parents, each with `birth` and `origin` (the cage it came from), or `id` (B012 / M0063) |
 | `unreadable` | `true` if the card could not be read; it is listed, nothing changes |
 
 What the review screen does:
@@ -135,5 +138,11 @@ What the review screen does:
 - **A new cage** (empty in the app) creates the mice with IDs and ear marks.
 - **A higher count** adds mice. **A lower count** is only reported: use **Terminate / remove** so the history stays correct.
 - **Different line, sex or birth date** can be applied to the cage and all of its mice.
-- **Pair cards** are compared with the breeders' birth dates and only reported.
+- **A new pair card** (version 2.5) sets up the breeding pair: the app takes a male from the male's origin cage
+  and a female from the female's origin cage (the one with the card's birth date), gives them breeder IDs and
+  takes them off their stock cages. The set-up date is the card's `arrived` date. If an animal cannot be found,
+  the row says why, and the pair can still be made with **Pairing check -> Create this pair**.
+- **Pair cards of an existing pair** are compared with the breeders' birth dates and only reported.
+- **Log rows:** an **áthelyezés** that puts a male and a female (from the same or different cages, on the same
+  day) into an empty cage also sets up the pair.
 - The **Last cage check** date in Settings is set to `read_on`.

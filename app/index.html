@@ -92,7 +92,7 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
@@ -439,9 +439,72 @@ function addMice(col, ch, cage, n, line, sex, birth, sire, dam){
   return ids;
 }
 
+/* ---- new breeding pairs from a cage card or the log (same rules as the desktop) ---- */
+const NROWS = 1000;
+const breederFormulas = i => [`=IF(D${i}="","",TODAY()-D${i})`, `=IF(J${i}="","",ROUND(J${i}/30.44,1))`,
+  `=IF(A${i}="","",IF(OR(F${i}="Retired",F${i}="Terminated"),"-",IF(D${i}="","NO DATE",IF(J${i}>=Settings!$B$2,"OVER AGE",IF(J${i}>=Settings!$B$2-Settings!$B$3,"Replace soon",IF(J${i}<Settings!$B$4,"Too young","OK"))))))`,
+  `=IF(D${i}="","",D${i}+Settings!$B$2)`];
+const ageLookup = (c, i) => `=IF(${c}${i}="","",IFERROR(TODAY()-INDEX(Breeders!$D$2:$D$${NROWS},MATCH(${c}${i},Breeders!$A$2:$A$${NROWS},0)),"?"))`;
+const pairFormulas = i => [ageLookup('C', i), ageLookup('D', i), ageLookup('E', i), `=IF(COUNT(I${i}:K${i})=0,"",MAX(I${i}:K${i}))`,
+  `=IF(OR(A${i}="",G${i}<>"Active"),"",IF(L${i}="","NO DATE",IF(L${i}>=Settings!$B$2,"OVER AGE",IF(L${i}>=Settings!$B$2-Settings!$B$3,"Replace soon","OK"))))`,
+  `=IF(OR(L${i}="",G${i}<>"Active"),"",TODAY()+Settings!$B$2-L${i})`];
+const FROM_RE = /\b(male|female|him|hím|nostueny|nőstény)s?\s+(?:from|innen|:)\s*([IVXivx0-9]+\/[A-Za-z]+\/\d+\/[A-Za-z])/gi;
+function pairOrigins(card, key){
+  let animals = Array.isArray(card[key]) && card[key].length ? card[key] : [{}];
+  const male = key === 'males', noted = [];
+  for (const m of S_(card.notes).matchAll(FROM_RE)) { const w = m[1].toLowerCase();
+    if (male ? ['male','him','hím'].includes(w) : ['female','nostueny','nőstény'].includes(w)) noted.push(normCage(m[2])); }
+  return animals.map((a, i) => { a = a && typeof a === 'object' ? a : {};
+    const o = a.origin || noted[i] || noted[0] || card.origin; return Object.assign({}, a, {origin: o ? normCage(o) : ''}); });
+}
+function pickPairAnimal(col, origin, sex, birth, claimed, id){
+  const aid = S_(id).toUpperCase(), word = sex === 'M' ? 'male' : 'female';
+  if (aid && col.breeders[aid] && !claimed.has(aid)) { const b = col.breeders[aid]; return [aid, `${aid} (${b.line}, born ${b.birth})`, '']; }
+  if (aid && col.mice[aid] && col.mice[aid].status === 'Alive' && !claimed.has(aid)) { const m = col.mice[aid]; return ['mouse:' + aid, `${aid} (${cardName(m.cage)}, ear ${m.mark})`, '']; }
+  if (!origin) return [null, '', 'no origin cage (Származási hely) on the record'];
+  if (!col.cage(origin)) return [null, '', 'unknown origin cage ' + origin];
+  let pool = col.miceIn(origin).filter(m => m.sex === sex && !m.breeder && !claimed.has(m.id));
+  if (!pool.length) return [null, '', `no ${word} in ${cardName(origin)} in the app`];
+  if (birth) { const hit = pool.filter(m => m.birth === birth); if (!hit.length) return [null, '', `no ${word} born ${birth} in ${cardName(origin)}`]; pool = hit; }
+  const m = pool[0]; return ['mouse:' + m.id, `${m.id} (${cardName(origin)}, ear ${m.mark})`, ''];
+}
+function pairLine(col, hint, units){
+  if (hint && col.lines[hint]) return hint;
+  const ls = units.map(u => (col.unit(u) || {}).line).filter(Boolean);
+  const nonB6 = [...new Set(ls.filter(l => l !== 'C57Bl6J'))];
+  if (nonB6.length > 1) { const want = new Set(nonB6.flatMap(l => (col.lines[l] || {}).parts && col.lines[l].parts.length ? col.lines[l].parts : [l]));
+    const hit = Object.entries(col.lines).find(([n, L]) => L.parts.length && L.parts.length === want.size && L.parts.every(x => want.has(x)));
+    return hit ? hit[0] : nonB6[0]; }
+  return nonB6[0] || ls[0] || hint;
+}
+function createPair(col, ch, cage, line, male, females, setup, note){
+  const take = (u, sex) => {
+    if (!u.startsWith('mouse:')) return u;
+    const m = col.mice[u.slice(6)]; if (m.breeder) return m.breeder;
+    const bid = 'B' + String(Math.max(0, ...Object.keys(col.breeders).filter(x => /^B\d+$/.test(x)).map(x => +x.slice(1))) + 1).padStart(3, '0');
+    const g = {}; for (const [k, v] of Object.entries(col.mouseGt(m.id))) if (v !== '?') g[k] = v.replace('*', '');
+    const r = ch.append('Breeders', [bid]);
+    const b = {row: r, id: bid, line: m.line, sex: m.sex || sex, birth: m.birth, cage: '', status: 'Reserve', sire: m.sire, dam: m.dam,
+      notes: `Mouse ${m.id} (ear ${m.mark}) from cage ${cardName(m.cage)} on ${col.today}`, gt: g};
+    col.breeders[bid] = b;
+    m.status = 'Breeder'; m.since = col.today; m.breeder = bid; ch.mouse(m); ch.syncCount(m.cage);
+    return bid; };
+  const mid = take(male, 'M'), fs = females.filter(Boolean).map(f => take(f, 'F'));
+  for (const id of [mid, ...fs]) { const b = col.breeders[id]; b.status = 'Breeding'; b.cage = cage;
+    ch.row('Breeders', b.row, [b.id, b.line, b.sex, b.birth ? {d: b.birth} : null, cage, 'Breeding', b.sire || null, b.dam || null, b.notes || null,
+      ...breederFormulas(b.row), formatGt(b.gt) || null]); }
+  const r = ch.append('Pairs', [cage]);
+  ch.row('Pairs', r, [cage, line, mid, fs[0] || null, fs[1] || null, {d: setup || col.today}, 'Active', note || null, ...pairFormulas(r)]);
+  col.pairs.push({row: r, cage, line, m: mid, f1: fs[0] || '', f2: fs[1] || '', setup: setup || col.today, status: 'Active', notes: note || ''});
+  ch.cage(cage, {line, sex: 'TP', count: 1 + fs.length, birth: '', sire: '', dam: '', note: 'Breeding pair - see Pairs'});
+  const c = col.cage(cage); if (c) Object.assign(c, {line, sex: 'TP', count: 1 + fs.length});
+  ch.summary.push(`new pair in ${cardName(cage)}: ${mid} x ${fs.join(', ')}`);
+  return [mid, fs];
+}
+
 /* ---- cage cards (same comparison as the desktop review screen) ---- */
 function compareCards(col, data){
-  const out = [];
+  const out = [], claimedPairs = new Set();
   const add = (cage, what, app, card, kind, apply = true, value = null) => out.push({cage, what, app: S_(app), card: S_(card), kind, apply: apply && kind !== 'info', value});
   for (const card of data.cards || []) {
     const cage = normCage(card.cage); const c = col.cage(cage);
@@ -451,10 +514,21 @@ function compareCards(col, data){
     const pair = col.activePair(cage), mice = col.miceIn(cage), unsure = new Set(card.uncertain || []);
     if (ctype === 'empty') { if (mice.length || pair) add(cage, 'Card says empty', `${mice.length || col.members(pair).length} animals`, 'empty', 'info'); continue; }
     if (ctype === 'pair') {
-      if (!pair) { add(cage, 'Card is a breeding pair, app has no pair here - set it up on the desktop', c.line || 'empty', 'pair', 'info'); continue; }
+      if (!pair) {
+        if (mice.length) { add(cage, 'Card is a breeding pair, but the app has stock mice here - move them first', mice.length + ' mice', 'pair', 'info'); continue; }
+        const picks = [], problems = [];
+        for (const [key, sx] of [['males','M'],['females','F']]) for (const a of pairOrigins(card, key).slice(0, sx === 'M' ? 1 : 2)) {
+          const [u, lab, prob] = pickPairAnimal(col, a.origin, sx, cardDate(a.birth), claimedPairs, a.id);
+          if (prob) problems.push((sx === 'M' ? 'male: ' : 'female: ') + prob); else { picks.push([sx, u, lab]); claimedPairs.add(u.split(':').pop()); } }
+        const ms = picks.filter(p => p[0] === 'M'), fs = picks.filter(p => p[0] === 'F');
+        if (problems.length || !ms.length || !fs.length) { add(cage, 'Card is a breeding pair - could not find the animals: ' + problems.join('; ') + ' (set it up on the desktop: Pairing check)', c.line || 'empty', 'pair', 'info'); continue; }
+        const setup = cardDate(card.arrived) || col.today, line = pairLine(col, card.line, [ms[0][1], ...fs.map(f => f[1])]);
+        add(cage, `New breeding pair (${line}), set up ${setup}`, 'no pair', `male ${ms[0][2]} x female ${fs.map(f => f[2]).join(', ')}`, 'new_pair',
+          !(unsure.has('origin') || unsure.has('cage')), {line, male: ms[0][1], females: fs.map(f => f[1]), setup, note: 'from cage card'});
+        continue; }
       const mem = col.members(pair).map(x => col.breeders[x]).filter(Boolean);
-      for (const [sx, key] of [['M','males'],['F','females']]) { if (!card[key]) continue;
-        const a = mem.filter(b => b.sex === sx).map(b => b.birth).sort().join(', '), b = card[key].map(x => cardDate(x.birth)).sort().join(', ');
+      for (const [sx, key] of [['M','males'],['F','females']]) { if (!Array.isArray(card[key]) || !card[key].some(x => x && x.birth)) continue;
+        const a = mem.filter(b => b.sex === sx).map(b => b.birth).sort().join(', '), b = card[key].filter(x => x && x.birth).map(x => cardDate(x.birth)).sort().join(', ');
         if (a !== b) add(cage, (sx === 'M' ? 'Male' : 'Female') + ' birth date(s)', a, b, 'info'); }
       continue; }
     if (pair) { add(cage, 'Card is a stock cage, app has a breeding pair', pair.line, card.line, 'info'); continue; }
@@ -490,7 +564,8 @@ function applyCards(col, ch, changes, readOn){
     else if (x.kind === 'add_mice') addMice(col, ch, x.cage, v, c.line, c.sex, c.birth, c.sire, c.dam);
     else if (['line','sex','birth','parents'].includes(x.kind)) { const upd = x.kind === 'parents' ? {sire: v[0], dam: v[1]} : {[x.kind]: v};
       ch.cage(x.cage, upd); for (const m of col.miceIn(x.cage)) { Object.assign(m, upd); ch.mouse(m); } Object.assign(c, upd); }
-    else if (x.kind === 'note') ch.cage(x.cage, {note: (c.note ? c.note + '; ' : '') + v}); }
+    else if (x.kind === 'note') ch.cage(x.cage, {note: (c.note ? c.note + '; ' : '') + v});
+    else if (x.kind === 'new_pair') createPair(col, ch, x.cage, v.line, v.male, v.females, v.setup, v.note); }
   if (readOn && col.v.Settings.length) ch.set('Settings', 7, 2, {d: readOn});
   ch.summary.push(`cage cards: ${n} changes`);
 }
@@ -512,6 +587,7 @@ function compareEvents(col, data){
     const own = 'males' in t || 'females' in t; const g = got[normCage(t.cage) + '|' + S_(ev.date)] || (got[normCage(t.cage) + '|' + S_(ev.date)] = [0, 0]);
     g[0] += own ? (+t.males || 0) : (+ev.males || 0); g[1] += own ? (+t.females || 0) : (+ev.females || 0); }
   const newPairs = new Set(Object.entries(got).filter(([k, g]) => g[0] && g[1]).map(([k]) => k.split('|')[0]));
+  const pairParts = {};
   for (const ev of data.events || []) {
     const cage = normCage(ev.cage), kind = eventKind(ev), males = parseInt(ev.males) || 0, females = parseInt(ev.females) || 0;
     const date = cardDate(ev.date), key = eventKey(ev), written = S_(ev.event_as_written || ev.event);
@@ -545,13 +621,31 @@ function compareEvents(col, data){
       const tm = own ? (+t.males || 0) : males, tf = own ? (+t.females || 0) : females;
       if (dest === cage) { add('Moved within the same cage - nothing to do', '', 'info'); continue; }
       if (!col.cage(dest)) { add(`Unknown target cage ${t.cage}`, '', 'info'); continue; }
-      if (col.activePair(dest) || newPairs.has(dest)) { add(`New breeding pair in ${cardName(dest)} - set it up on the desktop (Pairing check)`, '', 'info'); continue; }
+      if (col.activePair(dest)) { add(`${cardName(dest)} already has a breeding pair - change it on the desktop`, '', 'info'); continue; }
+      if (newPairs.has(dest)) {
+        if (col.miceIn(dest).length) { add(`New pair in ${cardName(dest)}, but the app has stock mice there - do it on the desktop`, '', 'info'); continue; }
+        const [ids, problem] = pickMice(col, cage, tm, tf, claimed);
+        if (problem || !ids.length) { add(`Not enough mice for the new pair (${problem || 'none listed'})`, `${col.miceIn(cage).length} mice`, 'info'); continue; }
+        const pp = pairParts[dest] || (pairParts[dest] = {M: [], F: [], keys: [], src: [], unsure: false, date, ev, cardTxt});
+        ids.forEach(i => { pp[col.mice[i].sex].push(i); claimed.add(i); }); pp.keys.push(key); pp.src.push(cage); pp.unsure = pp.unsure || unsure.size > 0;
+        add(`Goes into the new pair in ${cardName(dest)}: ` + ids.map(i => `${i} (${col.mice[i].mark})`).join(', ') + ' (see the pair row)', '', 'info');
+        continue; }
       const [ids, problem] = pickMice(col, cage, tm, tf, claimed);
       if (problem || !ids.length) { add(`Not enough mice to move (${problem || 'none listed'})`, `${col.miceIn(cage).length} mice`, 'info'); continue; }
       const there = col.miceIn(dest);
       add(`Move to ${cardName(dest)}: ` + ids.map(i => `${i} (${col.mice[i].mark})`).join(', '),
         `${col.miceIn(cage).length} here` + (there.length ? `; ${there.length} already in ${cardName(dest)}` : ''), 'move', true, {ids, dest});
       ids.forEach(i => claimed.add(i)); }
+  }
+  for (const [dest, pp] of Object.entries(pairParts)) {
+    if (pp.M.length !== 1 || pp.F.length < 1 || pp.F.length > 2) { out.push({cage: dest, date: pp.date, key: pp.keys[0], ev: pp.ev, card: 'áthelyezés', app: '', kind: 'info', apply: false, value: null,
+      what: `New pair in ${cardName(dest)}: ${pp.M.length} M + ${pp.F.length} F - a pair is 1 male and 1-2 females, do it on the desktop`}); continue; }
+    const units = ['mouse:' + pp.M[0], ...pp.F.map(f => 'mouse:' + f)], line = pairLine(col, '', units);
+    const lab = i => `${i} (${cardName(col.mice[i].cage)}, ear ${col.mice[i].mark})`;
+    out.push({cage: dest, date: pp.date, key: pp.keys[0], keys: pp.keys, ev: pp.ev, app: 'no pair', kind: 'new_pair', apply: !pp.unsure,
+      card: 'áthelyezés from ' + [...new Set(pp.src)].map(cardName).join(', '),
+      what: `New breeding pair in ${cardName(dest)} (${line}): male ${lab(pp.M[0])} x female ${pp.F.map(lab).join(', ')}`,
+      value: {line, male: units[0], females: units.slice(1), setup: pp.date, note: 'from animal-house log'}});
   }
   return out;
 }
@@ -561,9 +655,10 @@ function applyEvents(col, ch, changes){
     if (x.kind === 'term_mice') termMice(col, ch, v.ids, {date: x.date, outcome: v.outcome, reason: ev.severity ? 'severity ' + ev.severity : '',
       person: S_(ev.person) || cfg.user, notes: 'animal-house log: ' + S_(ev.event_as_written || ev.event)});
     else if (x.kind === 'move') moveMice(col, ch, v.ids, v.dest);
-    if (!logged.has(x.key)) { logged.add(x.key); n++;
+    else if (x.kind === 'new_pair') createPair(col, ch, x.cage, v.line, v.male, v.females, v.setup, v.note);
+    for (const k of x.keys || [x.key]) if (!logged.has(k)) { logged.add(k); n++;
       if (!col.meta.sheets[EVENTS_SHEET] && !ch.newSheets.includes(EVENTS_SHEET)) { ch.newSheets.push(EVENTS_SHEET); ch.row(EVENTS_SHEET, 1, EVENTS_HEAD); ch.free[EVENTS_SHEET] = 2; }
-      ch.append(EVENTS_SHEET, [x.key, {d: x.date}, cardName(x.cage), eventKind(ev), x.what.slice(0, 200), {d: col.today}, cfg.user || null]); } }
+      ch.append(EVENTS_SHEET, [k, {d: x.date}, cardName(x.cage), eventKind(ev), x.what.slice(0, 200), {d: col.today}, cfg.user || null]); } }
   ch.summary.push(`log rows: ${n}`);
   return n;
 }
@@ -595,8 +690,11 @@ Per card:
 {"cage": "...", "type": "stock" | "pair" | "empty", "line": "...", "line_as_written": "...", "sex": "M"|"F",
  "count": n, "birth": "yyyy-mm-dd", "origin": "...", "arrived": "yyyy-mm-dd", "notes": "...",
  "uncertain": [field names that were hard to read or ambiguous]}
-For a breeding-pair card use "type": "pair" and, if the birth dates of the parents are written,
-"males": [{"birth": "yyyy-mm-dd"}], "females": [{"birth": "..."}, ...].
+For a breeding-pair card use "type": "pair" and list the parents:
+"males": [{"birth": "yyyy-mm-dd", "origin": "<cage he came from>"}], "females": [{"birth": "...", "origin": "..."}, ...].
+On a pair card "Szarmazasi hely" often names two cages (one for the male, one for the female, e.g. with the
+male and female signs): give each parent its own "origin". If only one cage is written, use it for both.
+If a parent's breeder or mouse ID is written (B012, M0063), add it as "id".
 Leave out fields that are empty on the card. Never guess a value you cannot see: leave it out instead.
 If a card is too blurry to read: {"cage": "<if readable>", "unreadable": true, "notes": "why"}.
 Today is {today}; birth and arrival dates are never in the future.

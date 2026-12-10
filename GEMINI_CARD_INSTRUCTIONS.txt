@@ -40,8 +40,11 @@ Per card:
 {"cage": "...", "type": "stock" | "pair" | "empty", "line": "...", "line_as_written": "...", "sex": "M"|"F",
  "count": n, "birth": "yyyy-mm-dd", "origin": "...", "arrived": "yyyy-mm-dd", "notes": "...",
  "uncertain": [field names that were hard to read or ambiguous]}
-For a breeding-pair card use "type": "pair" and, if the birth dates of the parents are written,
-"males": [{"birth": "yyyy-mm-dd"}], "females": [{"birth": "..."}, ...].
+For a breeding-pair card use "type": "pair" and list the parents:
+"males": [{"birth": "yyyy-mm-dd", "origin": "<cage he came from>"}], "females": [{"birth": "...", "origin": "..."}, ...].
+On a pair card "Szarmazasi hely" often names two cages (one for the male, one for the female, e.g. with the
+male and female signs): give each parent its own "origin". If only one cage is written, use it for both.
+If a parent's breeder or mouse ID is written (B012, M0063), add it as "id".
 Leave out fields that are empty on the card. Never guess a value you cannot see: leave it out instead.
 If a card is too blurry to read: {"cage": "<if readable>", "unreadable": true, "notes": "why"}.
 Use the real date of today; birth and arrival dates are never in the future.

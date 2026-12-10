@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.4.0'
+VERSION = '2.5.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -28,6 +28,36 @@ def _config_path():
         base = os.environ.get('APPDATA') or os.path.expanduser('~')
         return os.path.join(base, 'MouseColony', 'settings.json')
     return os.path.join(os.path.expanduser('~'), '.mouse_colony.json')
+
+
+RELEASES_API = 'https://api.github.com/repos/jerjely/mouse-colony/releases/latest'
+RELEASES_PAGE = 'https://github.com/jerjely/mouse-colony/releases/latest'
+
+
+def _version_tuple(v):
+    return tuple(int(x) for x in re.findall(r'\d+', str(v))[:3])
+
+
+def latest_release(timeout=6):
+    """(version, page URL, notes) of the newest release on GitHub, or None when offline / not reachable."""
+    import json
+    import ssl
+    import urllib.request
+    try:
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ctx = ssl.create_default_context()
+        req = urllib.request.Request(RELEASES_API, headers={'Accept': 'application/vnd.github+json',
+                                                            'User-Agent': f'MouseColony/{VERSION}'})
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            data = json.loads(r.read().decode('utf-8'))
+        if data.get('draft') or data.get('prerelease') or not data.get('tag_name'):
+            return None
+        return data['tag_name'].lstrip('vV'), data.get('html_url') or RELEASES_PAGE, data.get('body') or ''
+    except Exception:
+        return None
 
 
 def load_config():
@@ -507,8 +537,11 @@ Per card:
 {"cage": "...", "type": "stock" | "pair" | "empty", "line": "...", "line_as_written": "...", "sex": "M"|"F",
  "count": n, "birth": "yyyy-mm-dd", "origin": "...", "arrived": "yyyy-mm-dd", "notes": "...",
  "uncertain": [field names that were hard to read or ambiguous]}
-For a breeding-pair card use "type": "pair" and, if the birth dates of the parents are written,
-"males": [{"birth": "yyyy-mm-dd"}], "females": [{"birth": "..."}, ...].
+For a breeding-pair card use "type": "pair" and list the parents:
+"males": [{"birth": "yyyy-mm-dd", "origin": "<cage he came from>"}], "females": [{"birth": "...", "origin": "..."}, ...].
+On a pair card "Szarmazasi hely" often names two cages (one for the male, one for the female, e.g. with the
+male and female signs): give each parent its own "origin". If only one cage is written, use it for both.
+If a parent's breeder or mouse ID is written (B012, M0063), add it as "id".
 Leave out fields that are empty on the card. Never guess a value you cannot see: leave it out instead.
 If a card is too blurry to read: {"cage": "<if readable>", "unreadable": true, "notes": "why"}.
 Today is {today}; birth and arrival dates are never in the future.
@@ -2160,10 +2193,66 @@ class Colony:
                 pass
         return None
 
+    _FROM_RE = re.compile(r'\b(male|female|him|nostueny|nőstény|hím)s?\s+(?:from|innen|:)\s*([IVXivx0-9]+/[A-Za-z]+/\d+/[A-Za-z])',
+                          re.I)
+
+    def _pair_origins(self, card, key):
+        """Origin cage of each male / female of a pair card: the animal's own "origin", else the card's notes
+        ("male from II/A/1/a, female from II/A/1/d"), else the card's "origin"."""
+        animals = card.get(key)
+        if not isinstance(animals, list) or not animals:
+            animals = [{}]
+        sex = 'male' if key == 'males' else 'female'
+        noted = [self.norm_cage(m.group(2)) for m in self._FROM_RE.finditer(_s(card.get('notes')))
+                 if m.group(1).lower() in ((sex, 'him', 'hím') if sex == 'male' else (sex, 'nostueny', 'nőstény'))]
+        out = []
+        for i, a in enumerate(animals):
+            a = a if isinstance(a, dict) else {}
+            o = a.get('origin') or (noted[i] if i < len(noted) else (noted[0] if noted else '')) or card.get('origin')
+            out.append(dict(a, origin=self.norm_cage(o) if o else ''))
+        return out
+
+    def _pick_pair_animal(self, origin, sex, birth=None, claimed=(), animal_id=''):
+        """One animal for a new pair: a breeder or mouse ID if the record gives one, else a living mouse of the
+        right sex in the origin cage (the one with the matching birth date first). Returns (unit, label, problem)."""
+        aid = _s(animal_id).upper()
+        if aid in self.breeders and aid not in claimed:
+            b = self.breeders[aid]
+            return aid, f"{aid} ({b['line']}, born {fmt_date(b['birth'])})", ''
+        if aid in self.mice and self.mice[aid]['status'] == 'Alive' and aid not in claimed:
+            m = self.mice[aid]
+            return 'mouse:' + aid, f"{aid} ({self.card_name(m['cage'])}, ear {m['mark']})", ''
+        if not origin:
+            return None, '', 'no origin cage (Származási hely) on the record'
+        if not self.cage(origin):
+            return None, '', f'unknown origin cage {origin}'
+        pool = [m for m in self.mice_in(origin) if (m['sex'] or '').upper() == sex and not m['breeder']
+                and m['id'] not in claimed]
+        if not pool:
+            return None, '', f"no {'male' if sex == 'M' else 'female'} in {self.card_name(origin)} in the app"
+        if birth:
+            pool.sort(key=lambda m: (m['birth'] != birth,))
+            if pool[0]['birth'] != birth:
+                return None, '', (f"no {'male' if sex == 'M' else 'female'} born {fmt_date(birth)} in "
+                                  f"{self.card_name(origin)}")
+        m = pool[0]
+        return 'mouse:' + m['id'], f"{m['id']} ({self.card_name(origin)}, ear {m['mark']})", ''
+
+    def _pair_line(self, hint, units):
+        """Line of a new pair: the record's line if known, else the parents' line (or their cross)."""
+        if hint and hint in self.lines:
+            return hint
+        lines = [self.unit_info(u)['line'] for u in units]
+        non_b6 = list(dict.fromkeys(l for l in lines if l and l != 'C57Bl6J'))
+        if len(non_b6) > 1:
+            return self.combined_name(non_b6)
+        return non_b6[0] if non_b6 else (lines[0] if lines else hint)
+
     def compare_cards(self, data):
         """Compare imported cage cards with the workbook. Returns a list of change dicts:
         {cage, what, app, card, kind, apply, value}. kind 'info' rows are only shown, never applied."""
         out = []
+        claimed_pairs = set()
         def add(cage, what, app, card, kind, apply=True, value=None):
             out.append(dict(cage=cage, what=what, app='' if app is None else str(app),
                             card='' if card is None else str(card), kind=kind, apply=apply and kind != 'info',
@@ -2189,13 +2278,40 @@ class Colony:
                 continue
             if ctype == 'pair':
                 if not pair:
-                    add(cage, 'Card is a breeding pair, app has no pair here', c['line'] or 'empty', 'pair', 'info')
+                    if mice:
+                        add(cage, 'Card is a breeding pair, but the app has stock mice here - move them first',
+                            f"{len(mice)} mice", 'pair', 'info')
+                        continue
+                    picks, problems = [], []
+                    for key, sx in (('males', 'M'), ('females', 'F')):
+                        for a in self._pair_origins(card, key)[:1 if sx == 'M' else 2]:
+                            u, lab, prob = self._pick_pair_animal(a['origin'], sx, self._card_date(a.get('birth')),
+                                                                  claimed_pairs, a.get('id', ''))
+                            if prob:
+                                problems.append(f"{'male' if sx == 'M' else 'female'}: {prob}")
+                            else:
+                                picks.append((sx, u, lab))
+                                claimed_pairs.add(u.split(':')[-1])
+                    males_ = [p for p in picks if p[0] == 'M']
+                    fems_ = [p for p in picks if p[0] == 'F']
+                    if problems or not males_ or not fems_:
+                        add(cage, 'Card is a breeding pair - could not find the animals: ' + '; '.join(problems)
+                            + ' (set it up with Pairing check -> Create this pair)', c['line'] or 'empty', 'pair', 'info')
+                        continue
+                    setup = self._card_date(card.get('arrived')) or self.today
+                    line = self._pair_line(card.get('line'), [males_[0][1]] + [f[1] for f in fems_])
+                    add(cage, f'New breeding pair ({line}), set up {fmt_date(setup)}', 'no pair',
+                        'male ' + males_[0][2] + ' x female ' + ', '.join(f[2] for f in fems_), 'new_pair',
+                        apply=not ({'origin', 'cage'} & unsure),
+                        value=dict(line=line, male=males_[0][1], females=[f[1] for f in fems_], setup=setup,
+                                   note='from cage card'))
                     continue
                 members = [self.breeders[x] for x in self.pair_members(pair) if x in self.breeders]
                 for sex, key in (('M', 'males'), ('F', 'females')):
                     app_b = sorted(fmt_date(b['birth']) for b in members if b['sex'] == sex)
-                    card_b = sorted(fmt_date(self._card_date(x.get('birth'))) for x in card.get(key) or [])
-                    if card.get(key) is not None and app_b != card_b:
+                    card_b = sorted(fmt_date(self._card_date(x.get('birth'))) for x in card.get(key) or []
+                                    if isinstance(x, dict) and x.get('birth'))
+                    if card_b and app_b != card_b:
                         add(cage, f"{'Male' if sex == 'M' else 'Female'} birth date(s)", ', '.join(app_b),
                             ', '.join(card_b), 'info')
                 continue
@@ -2275,8 +2391,12 @@ class Colony:
     def apply_card_changes(self, changes, checked_on=None):
         wb = self._open_for_write()
         touched = set()
+        pairs_todo = []
         for ch in changes:
             if not ch['apply'] or ch['kind'] == 'info':
+                continue
+            if ch['kind'] == 'new_pair':
+                pairs_todo.append(ch)
                 continue
             cage, v = ch['cage'], ch['value']
             c = self.cage(cage)
@@ -2308,7 +2428,21 @@ class Colony:
         if checked_on and 'Settings' in wb.sheetnames:
             wb['Settings']['B7'] = dt.datetime.combine(checked_on, dt.time())
         self._save(wb)
+        for ch in pairs_todo:
+            self.create_pair_from_record(ch['cage'], ch['value'])
+            touched.add(ch['cage'])
         return len(touched)
+
+    def create_pair_from_record(self, cage, v):
+        """Set up a pair found on a cage card or in the log (value of a 'new_pair' change)."""
+        line = v['line']
+        if line and line not in self.lines:
+            parts = self.line_parts(line)
+            if len(parts) > 1 and all(x in self.lines for x in parts):
+                line = self.ensure_combined_line(parts)
+            else:
+                line = self.unit_info(v['male'])['line'] or line
+        return self.create_pair(cage, line, v['male'], v['females'], setup=v.get('setup'), notes=v.get('note', ''))
 
     # ---------------- individual mice ----------------
     def next_mouse_id(self):
@@ -2687,6 +2821,7 @@ class Colony:
                         g[0] += tm
                         g[1] += tf
         new_pairs = {k[0] for k, (gm, gf) in got.items() if gm and gf}
+        pair_parts = {}
         for ev in data.get('events', []):
             cage = self.norm_cage(ev.get('cage'))
             kind = self.event_kind(ev)
@@ -2777,9 +2912,29 @@ class Colony:
                 if not self.cage(dest):
                     add(f'Unknown target cage {t.get("cage")}', '', 'info')
                     continue
-                if self.active_pair(dest) or dest in new_pairs:
-                    add(f'New breeding pair in {self.card_name(dest)} - set it up by hand (Pairing check -> Create '
-                        f'this pair)', '', 'info')
+                if self.active_pair(dest):
+                    add(f'{self.card_name(dest)} already has a breeding pair - change it by hand', '', 'info')
+                    continue
+                if dest in new_pairs:
+                    if self.mice_in(dest):
+                        add(f'New pair in {self.card_name(dest)}, but the app has stock mice there - by hand', '',
+                            'info')
+                        continue
+                    ids, problem = self._pick_mice(cage, tm, tf, claimed)
+                    if problem or not ids:
+                        add(f'Not enough mice for the new pair ({problem or "none listed"})',
+                            f'{len(self.mice_in(cage))} mice', 'info')
+                        continue
+                    pp = pair_parts.setdefault(dest, dict(M=[], F=[], keys=[], unsure=False, date=date, ev=ev,
+                                                          src=[]))
+                    for i in ids:
+                        pp[self.mice[i]['sex']].append(i)
+                    pp['keys'].append(key)
+                    pp['src'].append(cage)
+                    pp['unsure'] = pp['unsure'] or bool(unsure)
+                    claimed.update(ids)
+                    add(f'Goes into the new pair in {self.card_name(dest)}: ' + ', '.join(
+                        f"{i} ({self.mice[i]['mark']})" for i in ids) + ' (see the pair row)', '', 'info')
                     continue
                 ids, problem = self._pick_mice(cage, tm, tf, claimed)
                 if problem or not ids:
@@ -2792,6 +2947,23 @@ class Colony:
                                                           if there else ''), 'move',
                     value=dict(ids=ids, dest=dest))
                 claimed.update(ids)
+        for dest, pp in pair_parts.items():
+            if len(pp['M']) != 1 or not 1 <= len(pp['F']) <= 2:
+                out.append(dict(cage=dest, date=pp['date'], key=pp['keys'][0], ev=pp['ev'], card='áthelyezés',
+                                what=f"New pair in {self.card_name(dest)}: {len(pp['M'])} M + {len(pp['F'])} F - a pair "
+                                     f"is 1 male and 1-2 females, set it up by hand", app='', kind='info',
+                                apply=False, value=None))
+                continue
+            units = ['mouse:' + pp['M'][0]] + ['mouse:' + f for f in pp['F']]
+            line = self._pair_line('', units)
+            lab = lambda i: f"{i} ({self.card_name(self.mice[i]['cage'])}, ear {self.mice[i]['mark']})"
+            out.append(dict(cage=dest, date=pp['date'], key=pp['keys'][0], keys=pp['keys'], ev=pp['ev'],
+                            card='áthelyezés from ' + ', '.join(self.card_name(x) for x in dict.fromkeys(pp['src'])),
+                            what=f"New breeding pair in {self.card_name(dest)} ({line}): male {lab(pp['M'][0])} x "
+                                 f"female {', '.join(lab(f) for f in pp['F'])}",
+                            app='no pair', kind='new_pair', apply=not pp['unsure'],
+                            value=dict(line=line, male=units[0], females=units[1:], setup=pp['date'],
+                                       note='from animal-house log')))
         return out
 
     def move_mice(self, ids, dest):
@@ -2856,9 +3028,12 @@ class Colony:
                     self.terminate_cage(ch['cage'], v['n'], ch['date'], v['outcome'], **kw)
                 elif ch['kind'] == 'move':
                     self.move_mice(v['ids'], v['dest'])
-                if ch['key'] not in logged:
-                    done.append((ch['key'], ch['date'], ch['cage'], self.event_kind(ev), ch['what'][:200]))
-                    logged.add(ch['key'])
+                elif ch['kind'] == 'new_pair':
+                    self.create_pair_from_record(ch['cage'], v)
+                for k_ in ch.get('keys') or [ch['key']]:
+                    if k_ not in logged:
+                        done.append((k_, ch['date'], ch['cage'], self.event_kind(ev), ch['what'][:200]))
+                        logged.add(k_)
         finally:
             if done:
                 self._log_events(done)
@@ -3247,6 +3422,11 @@ def run_gui(path=None):
         pass
     ttk.Label(hdr, text='Mouse Colony', style='Title.TLabel').pack(side='left')
     ttk.Label(hdr, text='    breeders · pairs · cages · genotypes', style='Sub.TLabel').pack(side='left', pady=(4, 0))
+    upd_var = tk.StringVar(value=f'v{VERSION}')
+    upd_lbl = tk.Label(hdr, textvariable=upd_var, font=('TkDefaultFont', 9), bg=THEME['brand'], fg=THEME['brand_sub'],
+                       cursor='hand2')
+    upd_lbl.pack(side='right', padx=(14, 0))
+    upd_lbl.bind('<Button-1>', lambda e: check_updates(manual=True))
     sync_var = tk.StringVar()
     sync_lbl = tk.Label(hdr, textvariable=sync_var, font=('TkDefaultFont', 9, 'bold'), bg=THEME['brand'])
     sync_lbl.pack(side='right')
@@ -4820,6 +5000,59 @@ def run_gui(path=None):
         set_status()
         refresh_all()
 
+    def check_updates(manual=False):
+        """Ask GitHub (in the background) whether a newer release exists; offer the download page."""
+        import threading
+        import webbrowser
+
+        def show(res):
+            if res is None:
+                if manual:
+                    messagebox.showinfo('Updates', 'Could not reach GitHub to check for updates (offline?).')
+                return
+            new, url, notes = res
+            if _version_tuple(new) <= _version_tuple(VERSION):
+                upd_var.set(f'v{VERSION}')
+                if manual:
+                    messagebox.showinfo('Updates', f'Mouse Colony {VERSION} is the latest version.')
+                return
+            upd_var.set(f'v{VERSION}  ·  ⬆ {new} available')
+            upd_lbl.config(fg='#ffd76a')
+            cfg = load_config()
+            if not manual and cfg.get('skip_version') == new:
+                return
+            d = tk.Toplevel(root)
+            d.title('Update available')
+            d.transient(root)
+            ttk.Label(d, text=f'Mouse Colony {new} is available', style='Section.TLabel').pack(anchor='w', padx=14,
+                                                                                               pady=(12, 2))
+            ttk.Label(d, text=f'You have {VERSION}. Download the installer for your computer from the release page '
+                              f'and run it; your workbook and settings are kept.', wraplength=440,
+                      justify='left').pack(anchor='w', padx=14)
+            if notes.strip():
+                ttk.Label(d, text=notes.strip()[:600], wraplength=440, justify='left',
+                          foreground=THEME['mute']).pack(anchor='w', padx=14, pady=(8, 0))
+            bar = ttk.Frame(d)
+            bar.pack(fill='x', padx=14, pady=12)
+
+            def skip():
+                c = load_config()
+                c['skip_version'] = new
+                save_config(c)
+                d.destroy()
+            ttk.Button(bar, text='Download', style='Accent.TButton',
+                       command=lambda: (webbrowser.open(url), d.destroy())).pack(side='right')
+            ttk.Button(bar, text='Later', command=d.destroy).pack(side='right', padx=6)
+            ttk.Button(bar, text='Skip this version', command=skip).pack(side='left')
+
+        def work():
+            res = latest_release()
+            try:
+                root.after(0, lambda: show(res))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
     def auto_refresh():
         """Shared mode: every 2 minutes upload anything waiting and pick up colleagues' changes."""
         try:
@@ -5470,7 +5703,7 @@ def run_gui(path=None):
             iids.clear()
             for i, ch in enumerate(changes):
                 info = ch['kind'] == 'info'
-                tag = 'info' if info else ('off' if not ch['apply'] else 'on_move' if ch['kind'] == 'move' else 'on')
+                tag = 'info' if info else ('off' if not ch['apply'] else 'on_move' if ch['kind'] in ('move', 'new_pair') else 'on')
                 iid = tree.insert('', 'end', values=('info' if info else 'yes' if ch['apply'] else 'no',
                                                      fmt_date(ch['date']) if ch['date'] else '?',
                                                      col.card_name(ch['cage']), ch['what'], ch['app'], ch['card']),
@@ -5508,9 +5741,11 @@ def run_gui(path=None):
             if not todo:
                 d.destroy()
                 return
-            n_t = sum(1 for ch in todo if ch['kind'] != 'move')
-            if not messagebox.askyesno('Apply', f'Apply {len(todo)} change(s)? {n_t} of them terminate animals.',
-                                       parent=d):
+            n_t = sum(1 for ch in todo if ch['kind'] not in ('move', 'new_pair'))
+            n_p = sum(1 for ch in todo if ch['kind'] == 'new_pair')
+            if not messagebox.askyesno('Apply', f'Apply {len(todo)} change(s)?' +
+                                       (f' {n_t} of them terminate animals.' if n_t else '') +
+                                       (f' {n_p} new breeding pair(s).' if n_p else ''), parent=d):
                 return
             try:
                 n = col.apply_events(todo, person=state.get('user', ''))
@@ -6004,6 +6239,8 @@ def run_gui(path=None):
         else:
             path_var.set('No workbook yet - click "Open workbook..." or "Shared database..."')
     root.after(2 * 60 * 1000, auto_refresh)
+    if not os.environ.get('MOUSECOLONY_NO_UPDATE_CHECK'):
+        root.after(1500, check_updates)
     root.protocol('WM_DELETE_WINDOW', on_close)
     root.mainloop()
 
