@@ -92,13 +92,25 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.1';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
 const EAR_MARKS = ['none','L','R','LR','L2','R2','L2R','LR2','L2R2'];
 const GT_SHORT = {hom:'+/+', het:'+/-', wt:'-/-', mixed:'mixed', '?':'?'};
 const GT_LABEL = {'?':'? (not tested)', hom:'+/+ (homo +)', het:'+/- (het)', wt:'-/- (homo -)'};
+/* Quick procedure presets: name stored on the Procedures sheet (same names as the desktop list) and the detail fields asked */
+const PROC_PRESETS = [
+  {label: 'Viral injection', proc: 'AAV injection', icon: '💉', fields: ['Virus', 'Volume', 'Target', 'Side']},
+  {label: 'Neuropixels', proc: 'Neuropixels recording', icon: '📈', fields: ['Target', 'Probe', 'Session']},
+  {label: 'Surgery', proc: 'Surgery', icon: '🩺', fields: ['Type', 'Anaesthesia']},
+  {label: 'Genotyping', proc: 'Genotyping (tail/ear)', icon: '🧬', fields: ['Sample', 'Lab ID']},
+  {label: 'Cranial window', proc: 'Cranial window', icon: '🔍', fields: ['Target', 'Size']},
+  {label: 'Optic fiber', proc: 'Optic fiber implant', icon: '🔦', fields: ['Target', 'Fiber']},
+  {label: 'Tamoxifen', proc: 'Tamoxifen', icon: '💊', fields: ['Dose', 'Days']},
+  {label: 'Behaviour', proc: 'Behaviour', icon: '🐭', fields: ['Test']},
+  {label: 'Imaging', proc: 'Imaging', icon: '📷', fields: ['Method', 'Target']},
+  {label: 'Other', proc: 'Other', icon: '✏️', fields: ['What']}];
 const OUTCOMES = ['Terminated - experiment','Terminated - tissue / perfusion','Culled - over age','Culled - wrong genotype',
   'Culled - surplus','Culled - health','Found dead','Transferred out'];
 const DEFAULT_LOCI = {'PV-Cre':'PV-Cre','GCaMP3-Thy1':'Thy1-GCaMP3','FL-Cx36KO':'Cx36-flox','Cx36KO + PV-Cre':'Cx36-flox; PV-Cre',
@@ -827,6 +839,11 @@ function cagesView(){
     list = list.filter(c => { const p = col.activePair(c.cage);
       return c.cage.toLowerCase().includes(qq) || cardName(c.cage).toLowerCase().includes(q) || (c.line || '').toLowerCase().includes(q) ||
         col.miceIn(c.cage).some(m => m.id.toLowerCase() === q) || (p && col.members(p).some(x => x.toLowerCase() === q)); }); }
+  const ageOf = c => { const p = col.activePair(c.cage); return p ? col.pairOldest(p) : col.age(c.birth); };
+  if (filt.sort === 'old' || filt.sort === 'young') {   // cages without a birth date go last
+    const dir = filt.sort === 'old' ? -1 : 1;
+    list = [...list].sort((a, b) => { const x = ageOf(a), y = ageOf(b);
+      if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return dir * (x - y); }); }
   const items = list.map(c => { const p = col.activePair(c.cage), mice = col.miceIn(c.cage);
     let right = '', sub = '';
     if (p) { const f = col.pairFlag(p); sub = `pair ${col.members(p).join(' × ')} · ${months(col.pairOldest(p))}`; right = `<span class="pill ${flagCls(f)}">${esc(f)}</span>`; }
@@ -838,6 +855,8 @@ function cagesView(){
   return `<input type="search" placeholder="Search cage, line, mouse or breeder ID" value="${esc(filt.q)}" oninput="filt.q=this.value;store('mc_filt',filt);redrawList()">
   <div class="chips" style="margin-top:8px">${['all', ...racks].map(r => `<button class="chip ${filt.rack === r ? 'on' : ''}" onclick="filt.rack='${r}';store('mc_filt',filt);render()">${r === 'all' ? 'All' : esc(r.replace(/^([IV]+)/, '$1/'))}</button>`).join('')}
   <button class="chip ${filt.empty ? 'on' : ''}" onclick="filt.empty=!filt.empty;store('mc_filt',filt);render()">Show empty</button></div>
+  <div class="chips"><span class="sub" style="align-self:center">Sort:</span>${[['cage','Cage'],['old','Oldest first'],['young','Youngest first']].map(([k, l]) =>
+    `<button class="chip ${(filt.sort || 'cage') === k ? 'on' : ''}" onclick="filt.sort='${k}';store('mc_filt',filt);render()">${l}</button>`).join('')}</div>
   <div id="cageList" class="list">${items || '<div class="item muted">No cages match.</div>'}</div>`;
 }
 function redrawList(){ const el = $('#cageList'); if (!el) return; const tmp = document.createElement('div'); tmp.innerHTML = cagesView(); el.innerHTML = tmp.querySelector('#cageList').innerHTML; }
@@ -862,15 +881,20 @@ function openCage(cg){
   let body = '';
   if (p) { body = `<div class="list">${col.members(p).map(x => { const b = col.breeders[x]; if (!b) return `<div class="item">${esc(x)}</div>`; const a = col.age(b.birth), f = col.flag(a);
       return `<div class="item"><div class="grow"><b>${esc(x)}</b> ${b.sex === 'M' ? '♂' : '♀'} · born ${esc(b.birth || '?')} · ${months(a)}<div class="sub">${esc(gtPretty(b.gt) || 'genotype ?')}${b.sire ? ` · parents ${esc(b.sire)} × ${esc(b.dam)}` : ''}</div></div><span class="pill ${flagCls(f)}">${esc(f)}</span></div>`; }).join('')}</div>
+      <div class="btns"><button class="b" onclick="procDialog('${cg}')">+ Procedure</button></div>
       <p class="sub">Pair set up ${esc(p.setup || '?')} · replace by ${esc(col.replaceBy(p))}. Changing breeders: desktop program.</p>`; }
   else if (mice.length) { body = `<div class="list">${mice.map(m => `<label class="item"><input type="checkbox" class="chk" value="${m.id}"><div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}
       <div class="sub">${esc(gtPretty(col.mouseGt(m.id)) || 'no alleles tracked')}</div></div>${m.todo ? '<span class="pill todo">genotype</span>' : ''}</label>`).join('')}</div>
       <div class="sub">${esc(c.line)} · born ${esc(c.birth || '?')} (${months(col.age(c.birth))})${c.sire ? ` · parents ${esc(c.sire)} × ${esc(c.dam || '?')}` : ''}${c.note ? ' · ' + esc(c.note) : ''}</div>
       <div class="btns"><button class="b danger" onclick="kivitelDialog('${cg}')">Kivitel</button><button class="b2" onclick="moveDialog('${cg}')">Move</button>
+      <button class="b" onclick="procDialog('${cg}')">+ Procedure</button>
       <button class="b2" onclick="genotypeDialog('${cg}')">Genotypes</button><button class="b2" onclick="cardForm('${cg}')">Card</button></div>
-      <small class="k">Tick mice first for Kivitel / Move (nothing ticked = choose in the next step).</small>`; }
+      <small class="k">Tick mice first for Kivitel / Move / Procedure (nothing ticked = choose in the next step).</small>`; }
   else if (c.line || c.count) body = `<p>${esc(c.count)} ${esc(c.sex)} ${esc(c.line)} - no individual mice in the app (use the desktop).</p>`;
   else body = `<p class="muted">Empty cage.</p><div class="btns"><button class="b" onclick="cardForm('${cg}')">New card for this cage</button></div>`;
+  const hist = col.procs.filter(x => x.cage === cg).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 6);
+  if (hist.length) body += `<h3>Procedures</h3><div class="list">${hist.map(x => `<div class="item"><div class="grow"><div>${esc(x.proc)}${x.animal ? ' · ' + esc(x.animal) : ''}</div>
+    <div class="sub">${esc(x.date || '?')}${x.details ? ' · ' + esc(x.details) : ''}${x.person ? ' · ' + esc(x.person) : ''}</div></div></div>`).join('')}</div>`;
   sheet(`<div class="row"><h2 class="grow">${esc(cardName(cg))}</h2><button class="b2" onclick="closeSheet()">Close</button></div>
     <div class="sub" style="margin-bottom:6px">${esc(p ? 'Breeding pair · ' + p.line : (c.line ? `${c.line} · ${mice.length || c.count} ${c.sex}` : ''))}</div>${body}`);
 }
@@ -906,6 +930,62 @@ function moveDialog(cg){
           throw new Error('Someone changed this cage meanwhile - check it again.'); moveMice(fc, ch, ids, dest); });
         closeSheet(); render(); toast(`Moved to ${cardName(dest)}.`); } catch (e) { if (e) toast(e.message, true); } };
   });
+}
+function pastValues(proc, field){   // earlier answers for this field, newest first (for the suggestions list)
+  const seen = new Set(), out = [], re = new RegExp('(?:^|;\\s*)' + field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':\\s*([^;]+)', 'i');
+  for (const x of [...col.procs].sort((a, b) => (b.date || '').localeCompare(a.date || ''))) {
+    if (x.proc !== proc) continue; const m = (x.details || '').match(re); const v = m && m[1].trim();
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); } if (out.length >= 20) break; }
+  return out;
+}
+function procDialog(cg, presetIdx){
+  const pre = ticked(), p = col.activePair(cg), mice = col.miceIn(cg);
+  let idx = presetIdx ?? (store('mc_proc') || 0); if (!PROC_PRESETS[idx]) idx = 0;
+  const ps = PROC_PRESETS[idx], last = (store('mc_proc_last') || {})[ps.proc] || {};
+  const who = p ? `<div class="list">${col.members(p).map(x => { const b = col.breeders[x] || {};
+        return `<label class="item"><input type="checkbox" class="chk pk" value="${esc(x)}" checked><div class="grow"><b>${esc(x)}</b> ${b.sex === 'M' ? '♂' : '♀'}</div></label>`; }).join('')}</div>`
+    : `<div class="list">${mice.map(m => `<label class="item"><input type="checkbox" class="chk pk" value="${m.id}" ${pre.includes(m.id) || mice.length === 1 ? 'checked' : ''}>
+        <div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}</div></label>`).join('')}</div>`;
+  const yest = (() => { const d = new Date(todayISO()); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); })();
+  sheet(`<h2>Procedure - ${esc(cardName(cg))}</h2>
+    <div class="chips" style="flex-wrap:wrap">${PROC_PRESETS.map((x, i) => `<button class="chip ${i === idx ? 'on' : ''}" onclick="procDialog('${cg}', ${i})">${x.icon} ${esc(x.label)}</button>`).join('')}</div>
+    ${who}
+    <label class="f">Date</label><div class="row"><input type="date" id="pDate" value="${todayISO()}" class="grow">
+      <button class="chip" type="button" onclick="document.getElementById('pDate').value='${todayISO()}'">Today</button>
+      <button class="chip" type="button" onclick="document.getElementById('pDate').value='${yest}'">Yesterday</button></div>
+    ${ps.fields.map((f, i) => { const sug = pastValues(ps.proc, f);
+      return `<label class="f">${esc(f)}</label><input id="pf${i}" list="pl${i}" autocomplete="off" value="${esc(last[f] || '')}" placeholder="${esc(sug[0] ? 'e.g. ' + sug[0] : '')}">
+        <datalist id="pl${i}">${sug.map(v => `<option value="${esc(v)}">`).join('')}</datalist>`; }).join('')}
+    <label class="f">Person</label><input id="pPerson" value="${esc(cfg.user)}">
+    <label class="f">Notes</label><input id="pNotes">
+    <div class="btns"><button class="b" id="pGo">Save ${esc(ps.label.toLowerCase())}</button><button class="b2" onclick="closeSheet()">Cancel</button></div>
+    ${ps.proc.startsWith('Genotyping') ? `<small class="k">This logs that samples were taken. Enter the results with <b>Genotypes</b>.</small>` : ''}`, s => {
+    store('mc_proc', idx);
+    s.querySelector('#pGo').onclick = async () => {
+      const ids = [...s.querySelectorAll('.pk:checked')].map(x => x.value);
+      if (!ids.length) return toast(p ? 'Tick the breeders.' : 'Tick the mice.');
+      const vals = {}; ps.fields.forEach((f, i) => { const v = s.querySelector('#pf' + i).value.trim(); if (v) vals[f] = v; });
+      const o = {date: s.querySelector('#pDate').value || todayISO(), proc: ps.proc, details: Object.entries(vals).map(([k, v]) => `${k}: ${v}`).join('; '),
+        person: s.querySelector('#pPerson').value.trim(), notes: s.querySelector('#pNotes').value.trim()};
+      const remember = store('mc_proc_last') || {}; remember[ps.proc] = vals; store('mc_proc_last', remember);
+      try { await commit('Saving to the shared sheet...', (fc, ch) => logProcedure(fc, ch, cg, ids, o, !!p));
+        closeSheet(); render(); toast(`${ps.label} logged for ${ids.length} ${p ? 'breeder' : 'mice'}${ids.length > 1 ? (p ? 's' : '') : ''}.`); } catch (e) { if (e) toast(e.message, true); } };
+  });
+}
+function logProcedure(col, ch, cage, ids, o, breeders){
+  const tail = [o.proc, o.details || null, o.person || null, o.notes || null];
+  if (breeders) {
+    const p = col.activePair(cage), all = p && col.members(p).every(x => ids.includes(x));
+    if (all) ch.append('Procedures', [{d: o.date}, cage, '', p.line, 'pair', ids.length, null, ...tail]);
+    else for (const id of ids) { const b = col.breeders[id]; if (!b) throw new Error(`Breeder ${id} is gone - reload.`);
+      ch.append('Procedures', [{d: o.date}, cage, id, b.line, b.sex, 1, b.birth ? {d: b.birth} : null, ...tail]); }
+  } else {
+    if (ids.some(i => !col.mice[i] || col.mice[i].status !== 'Alive' || col.mice[i].cage !== cage)) throw new Error('Someone changed this cage meanwhile - check it again.');
+    const m0 = col.mice[ids[0]];
+    ch.append('Procedures', [{d: o.date}, cage, ids.join(', '), m0.line, m0.sex, ids.length, m0.birth ? {d: m0.birth} : null, ...tail]);
+  }
+  col.procs.push({date: o.date, cage, animal: breeders ? ids.join(', ') : ids.join(', '), proc: o.proc, details: o.details, person: o.person});
+  ch.summary.push(`${o.proc} for ${ids.length} in ${cardName(cage)}`);
 }
 function genotypeDialog(cg){
   const mice = col.miceIn(cg); if (!mice.length) return;
