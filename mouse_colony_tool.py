@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.5.0'
+VERSION = '2.5.1'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -2916,7 +2916,7 @@ class Colony:
                     add(f'{self.card_name(dest)} already has a breeding pair - change it by hand', '', 'info')
                     continue
                 if dest in new_pairs:
-                    if self.mice_in(dest):
+                    if [m for m in self.mice_in(dest) if m['id'] not in claimed]:   # earlier rows may empty it
                         add(f'New pair in {self.card_name(dest)}, but the app has stock mice there - by hand', '',
                             'info')
                         continue

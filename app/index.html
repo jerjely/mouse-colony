@@ -92,7 +92,7 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
@@ -635,7 +635,7 @@ function compareEvents(col, data){
       if (!col.cage(dest)) { add(`Unknown target cage ${t.cage}`, '', 'info'); continue; }
       if (col.activePair(dest)) { add(`${cardName(dest)} already has a breeding pair - change it on the desktop`, '', 'info'); continue; }
       if (newPairs.has(dest)) {
-        if (col.miceIn(dest).length) { add(`New pair in ${cardName(dest)}, but the app has stock mice there - do it on the desktop`, '', 'info'); continue; }
+        if (col.miceIn(dest).some(m => !claimed.has(m.id))) { add(`New pair in ${cardName(dest)}, but the app has stock mice there - do it on the desktop`, '', 'info'); continue; }
         const [ids, problem] = pickMice(col, cage, tm, tf, claimed);
         if (problem || !ids.length) { add(`Not enough mice for the new pair (${problem || 'none listed'})`, `${col.miceIn(cage).length} mice`, 'info'); continue; }
         const pp = pairParts[dest] || (pairParts[dest] = {M: [], F: [], keys: [], src: [], unsure: false, date, ev, cardTxt});
