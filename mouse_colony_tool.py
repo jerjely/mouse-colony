@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.6.0'
+VERSION = '2.7.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -38,24 +38,67 @@ def _version_tuple(v):
     return tuple(int(x) for x in re.findall(r'\d+', str(v))[:3])
 
 
-def latest_release(timeout=6):
-    """(version, page URL, notes) of the newest release on GitHub, or None when offline / not reachable."""
-    import json
+def _ssl_context():
     import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def update_asset(assets):
+    """The release file for this computer: the Windows installer, the Mac .pkg for this processor, or None
+    (running from the Python source: the update replaces mouse_colony_tool.py instead)."""
+    import platform
+    if not getattr(sys, 'frozen', False):
+        return None
+    if sys.platform.startswith('win'):
+        want = lambda n: n.endswith('.exe') and 'Windows' in n
+    elif sys.platform == 'darwin':
+        arm = platform.machine().lower() in ('arm64', 'aarch64')
+        want = lambda n: n.endswith('.pkg') and (('AppleSilicon' in n or 'arm64' in n) if arm else
+                                                ('Intel' in n or 'x86_64' in n))
+    else:
+        return None
+    return next((a for a in assets if want(a.get('name', ''))), None)
+
+
+def download_file(url, dest, progress=None, timeout=30):
+    """Download url to dest; progress(done_bytes, total_bytes) is called now and then."""
+    import urllib.request
+    req = urllib.request.Request(url, headers={'User-Agent': f'MouseColony/{VERSION}',
+                                               'Accept': 'application/octet-stream'})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r, open(dest + '.part', 'wb') as fh:
+        total = int(r.headers.get('Content-Length') or 0)
+        done = 0
+        while True:
+            block = r.read(256 * 1024)
+            if not block:
+                break
+            fh.write(block)
+            done += len(block)
+            if progress:
+                progress(done, total)
+    os.replace(dest + '.part', dest)
+    return dest
+
+
+def latest_release(timeout=6):
+    """(version, page URL, notes, assets) of the newest release on GitHub, or None when offline / not reachable."""
+    import json
     import urllib.request
     try:
-        try:
-            import certifi
-            ctx = ssl.create_default_context(cafile=certifi.where())
-        except Exception:
-            ctx = ssl.create_default_context()
+        ctx = _ssl_context()
         req = urllib.request.Request(RELEASES_API, headers={'Accept': 'application/vnd.github+json',
                                                             'User-Agent': f'MouseColony/{VERSION}'})
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             data = json.loads(r.read().decode('utf-8'))
         if data.get('draft') or data.get('prerelease') or not data.get('tag_name'):
             return None
-        return data['tag_name'].lstrip('vV'), data.get('html_url') or RELEASES_PAGE, data.get('body') or ''
+        assets = [dict(name=a.get('name', ''), url=a.get('browser_download_url', ''), size=a.get('size') or 0)
+                  for a in data.get('assets') or []]
+        return data['tag_name'].lstrip('vV'), data.get('html_url') or RELEASES_PAGE, data.get('body') or '', assets
     except Exception:
         return None
 
@@ -5010,7 +5053,7 @@ def run_gui(path=None):
                 if manual:
                     messagebox.showinfo('Updates', 'Could not reach GitHub to check for updates (offline?).')
                 return
-            new, url, notes = res
+            new, url, notes, assets = res
             if _version_tuple(new) <= _version_tuple(VERSION):
                 upd_var.set(f'v{VERSION}')
                 if manual:
@@ -5026,12 +5069,13 @@ def run_gui(path=None):
             d.transient(root)
             ttk.Label(d, text=f'Mouse Colony {new} is available', style='Section.TLabel').pack(anchor='w', padx=14,
                                                                                                pady=(12, 2))
-            ttk.Label(d, text=f'You have {VERSION}. Download the installer for your computer from the release page '
-                              f'and run it; your workbook and settings are kept.', wraplength=440,
-                      justify='left').pack(anchor='w', padx=14)
-            if notes.strip():
-                ttk.Label(d, text=notes.strip()[:600], wraplength=440, justify='left',
-                          foreground=THEME['mute']).pack(anchor='w', padx=14, pady=(8, 0))
+            asset = update_asset(assets)
+            can = asset is not None or not getattr(sys, 'frozen', False)
+            ttk.Label(d, text=f'You have {VERSION}. ' + (
+                'Update now downloads it and installs it over this version; your workbook, settings, backups and '
+                'the shared-sheet connection are kept. Anything not uploaded yet is uploaded first.' if can else
+                'Download the installer for your computer from the release page and run it; your workbook and '
+                'settings are kept.'), wraplength=440, justify='left').pack(anchor='w', padx=14)
             bar = ttk.Frame(d)
             bar.pack(fill='x', padx=14, pady=12)
 
@@ -5040,8 +5084,12 @@ def run_gui(path=None):
                 c['skip_version'] = new
                 save_config(c)
                 d.destroy()
-            ttk.Button(bar, text='Download', style='Accent.TButton',
-                       command=lambda: (webbrowser.open(url), d.destroy())).pack(side='right')
+            if can:
+                ttk.Button(bar, text='Update now', style='Accent.TButton',
+                           command=lambda: (d.destroy(), install_update(new, asset, url))).pack(side='right')
+            else:
+                ttk.Button(bar, text='Download', style='Accent.TButton',
+                           command=lambda: (webbrowser.open(url), d.destroy())).pack(side='right')
             ttk.Button(bar, text='Later', command=d.destroy).pack(side='right', padx=6)
             ttk.Button(bar, text='Skip this version', command=skip).pack(side='left')
 
@@ -5051,6 +5099,95 @@ def run_gui(path=None):
                 root.after(0, lambda: show(res))
             except Exception:
                 pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_update(new, asset, page_url):
+        """Download the new version and install it: Windows installer (silent, over this one), Mac .pkg (Installer
+        opens), or the new mouse_colony_tool.py when running from the Python source. Then quit (uploading first)."""
+        import tempfile
+        import threading
+        import subprocess
+        import webbrowser
+        w = tk.Toplevel(root)
+        w.title('Updating Mouse Colony')
+        w.transient(root)
+        w.grab_set()
+        msg = tk.StringVar(value=f'Downloading Mouse Colony {new}...')
+        ttk.Label(w, textvariable=msg, wraplength=420).pack(anchor='w', padx=14, pady=(14, 6))
+        bar = ttk.Progressbar(w, length=420, maximum=100)
+        bar.pack(padx=14, pady=(0, 14))
+        folder = os.path.join(tempfile.gettempdir(), 'MouseColonyUpdate')
+        os.makedirs(folder, exist_ok=True)
+
+        def prog(done, total):
+            pct = done * 100 / total if total else 0
+            root.after(0, lambda: (bar.configure(value=pct),
+                                   msg.set(f'Downloading Mouse Colony {new}... {done / 1e6:.0f} MB'
+                                           + (f' of {total / 1e6:.0f} MB' if total else ''))))
+
+        def failed(err):
+            w.destroy()
+            log_error(f'update failed: {err}')
+            if messagebox.askyesno('Update', f'The update could not be downloaded ({str(err)[:150]}).\n\n'
+                                             'Open the download page instead?'):
+                webbrowser.open(page_url)
+
+        def finish(path):
+            w.destroy()
+            if asset is None:                       # Python source: replace this file, then restart
+                me = os.path.abspath(__file__)
+                with open(path, encoding='utf-8') as fh:
+                    code = fh.read()
+                try:
+                    compile(code, me, 'exec')
+                except SyntaxError as e:
+                    return failed(e)
+                if f"VERSION = '{new}'" not in code:
+                    return failed('the downloaded file is not version ' + new)
+                shutil.copy2(me, me + '.previous')
+                with open(me, 'w', encoding='utf-8') as fh:
+                    fh.write(code)
+                messagebox.showinfo('Update', f'Mouse Colony {new} is installed. The program restarts now.')
+                on_close()
+                try:
+                    root.winfo_exists()
+                    return                          # the person chose not to quit yet
+                except tk.TclError:
+                    pass
+                subprocess.Popen([sys.executable, me] + sys.argv[1:])
+                return
+            if sys.platform.startswith('win'):
+                messagebox.showinfo('Update', f'Mouse Colony closes now; the installer puts in {new} and starts '
+                                              'it again. This takes about a minute.')
+            else:
+                messagebox.showinfo('Update', f'Mouse Colony closes now and the Installer opens with version {new}: '
+                                              'click Continue / Install (it may ask for your Mac password), then '
+                                              'open Mouse Colony again.')
+            on_close()                              # uploads what is waiting, then closes the window
+            try:
+                root.winfo_exists()
+                return                              # the person chose not to quit yet
+            except tk.TclError:
+                pass
+            if sys.platform.startswith('win'):
+                flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+                subprocess.Popen([path, '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'],
+                                 close_fds=True, creationflags=flags)
+            else:
+                subprocess.Popen(['open', path])
+
+        def work():
+            try:
+                if asset is None:
+                    src = f'https://raw.githubusercontent.com/jerjely/mouse-colony/v{new}/mouse_colony_tool.py'
+                    path = download_file(src, os.path.join(folder, f'mouse_colony_tool_{new}.py'), prog)
+                else:
+                    path = download_file(asset['url'], os.path.join(folder, asset['name']), prog)
+                    if asset.get('size') and os.path.getsize(path) != asset['size']:
+                        raise IOError('incomplete download')
+                root.after(0, lambda: finish(path))
+            except Exception as e:
+                root.after(0, lambda e=e: failed(e))
         threading.Thread(target=work, daemon=True).start()
 
     def auto_refresh():

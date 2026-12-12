@@ -45,6 +45,14 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## Updating from inside the program (version 2.7)
+
+When a newer release is out, the start-up notice (or a click on the version number, top right) offers
+**Update now**: the program downloads the installer for this computer from GitHub, uploads anything still waiting,
+closes, and installs the new version over the old one. Windows: silently, and Mouse Colony starts again by itself.
+Mac: the Installer opens - click through it, then open Mouse Colony again. Installed from the Python source: the
+new `mouse_colony_tool.py` replaces the old one (kept as `.previous`) and the program restarts.
+
 ## Choosing the animals of a log row (version 2.6)
 
 The log only says how many mice of which sex, so the app proposes animals by ear mark. On the log review,

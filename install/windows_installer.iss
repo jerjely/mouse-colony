@@ -46,4 +46,5 @@ Name: "{autoprograms}\Mouse Colony"; Filename: "{app}\MouseColony.exe"
 Name: "{autodesktop}\Mouse Colony"; Filename: "{app}\MouseColony.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MouseColony.exe"; Description: "{cm:LaunchProgram,Mouse Colony}"; Flags: nowait postinstall skipifsilent
+; also after a silent update started from inside the program (Update now), so Mouse Colony comes back by itself
+Filename: "{app}\MouseColony.exe"; Description: "{cm:LaunchProgram,Mouse Colony}"; Flags: nowait postinstall
