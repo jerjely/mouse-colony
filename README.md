@@ -45,6 +45,13 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## Choosing the animals of a log row (version 2.6)
+
+The log only says how many mice of which sex, so the app proposes animals by ear mark. On the log review,
+**double-click a kivitel, move or new-pair row** (desktop: or *Choose animals...*; phone: *Choose animals* under the
+row) to tick the animals it really was. Each animal shows its ear mark, birth date, genotype and procedures. Ticking an
+animal that another row uses swaps them between the two rows.
+
 ## New breeding pairs from cards and the log; update check (version 2.5)
 
 - **A new pair card** sets up the breeding pair when it is imported: the review shows *New breeding pair*, with the

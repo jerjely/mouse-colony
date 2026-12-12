@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.5.1'
+VERSION = '2.6.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -2912,7 +2912,8 @@ class Colony:
                 if not self.cage(dest):
                     add(f'Unknown target cage {t.get("cage")}', '', 'info')
                     continue
-                if self.active_pair(dest):
+                ap = self.active_pair(dest)
+                if ap and not all(bid in claimed for bid in self.pair_members(ap)):   # not taken out above
                     add(f'{self.card_name(dest)} already has a breeding pair - change it by hand', '', 'info')
                     continue
                 if dest in new_pairs:
@@ -2933,8 +2934,7 @@ class Colony:
                     pp['src'].append(cage)
                     pp['unsure'] = pp['unsure'] or bool(unsure)
                     claimed.update(ids)
-                    add(f'Goes into the new pair in {self.card_name(dest)}: ' + ', '.join(
-                        f"{i} ({self.mice[i]['mark']})" for i in ids) + ' (see the pair row)', '', 'info')
+                    add(f'Goes into the new pair in {self.card_name(dest)} (see the pair row)', '', 'info')
                     continue
                 ids, problem = self._pick_mice(cage, tm, tf, claimed)
                 if problem or not ids:
@@ -2963,7 +2963,7 @@ class Colony:
                                  f"female {', '.join(lab(f) for f in pp['F'])}",
                             app='no pair', kind='new_pair', apply=not pp['unsure'],
                             value=dict(line=line, male=units[0], females=units[1:], setup=pp['date'],
-                                       note='from animal-house log')))
+                                       note='from animal-house log', src=list(dict.fromkeys(pp['src'])))))
         return out
 
     def move_mice(self, ids, dest):
@@ -5687,7 +5687,8 @@ def run_gui(path=None):
         ttk.Label(d, text='Kivitel = taken out (goes to the Terminated history), áthelyezés = moved to another cage. '
                           'Check every row against the log page. Click a row to switch "Apply" on or off; grey rows '
                           'are information only. Rows with unclear readings start off. Applied rows are remembered '
-                          'and never applied again.', foreground=THEME['mute'], wraplength=1080, justify='left').pack(
+                          'and never applied again. The app picks the animals by ear mark - double-click a kivitel, '
+                          'move or new-pair row (or use Choose animals...) to pick which ones it was.', foreground=THEME['mute'], wraplength=1080, justify='left').pack(
             anchor='w', padx=10, pady=(2, 6))
         fr, tree = make_tree(d, ['Apply', 'Date', 'Cage', 'What happens', 'In the app', 'On the log'],
                              [60, 90, 75, 420, 200, 250], height=15)
@@ -5721,6 +5722,121 @@ def run_gui(path=None):
                 draw()
                 tree.selection_set(tree.get_children()[idx])
         tree.bind('<ButtonRelease-1>', toggle)
+
+        def row_ids(o):
+            v = o.get('value') or {}
+            if o['kind'] == 'new_pair':
+                return [u.split(':')[-1] for u in [v['male']] + list(v['females'])]
+            return list(v.get('ids') or [])
+
+        def set_row_ids(o, ids):
+            v, k = o['value'], o['kind']
+            if k == 'new_pair':
+                males_ = [i for i in ids if col.mice[i]['sex'] == 'M']
+                fems_ = [i for i in ids if col.mice[i]['sex'] == 'F']
+                v['male'], v['females'] = 'mouse:' + males_[0], ['mouse:' + f for f in fems_]
+                v['line'] = col._pair_line('', [v['male']] + v['females'])
+                lab = lambda i: f"{i} ({col.card_name(col.mice[i]['cage'])}, ear {col.mice[i]['mark']})"
+                o['what'] = (f"New breeding pair in {col.card_name(o['cage'])} ({v['line']}): male "
+                             f"{lab(males_[0])} x female {', '.join(lab(f) for f in fems_)}")
+                return
+            v['ids'] = ids
+            head = o['what'].split(':')[0]
+            o['what'] = (f"{head}: breeders {', '.join(ids)}" if k == 'term_breeders' else
+                         f"{head}: " + ', '.join(f"{i} ({col.mice[i]['mark']})" for i in ids))
+
+        def used_elsewhere(me):
+            out = {}
+            for o in changes:
+                if o is me or not o['apply'] or o['kind'] not in ('term_mice', 'move', 'new_pair', 'term_breeders'):
+                    continue
+                for i in row_ids(o):
+                    out[i] = o
+            return out
+
+        def choose(_=None):
+            sel = tree.selection()
+            if not sel:
+                return messagebox.showinfo('Choose animals', 'Select a row first.', parent=d)
+            ch = changes[iids[sel[0]]]
+            k, v = ch['kind'], ch.get('value') or {}
+            if k not in ('term_mice', 'move', 'new_pair', 'term_breeders'):
+                return messagebox.showinfo('Choose animals', 'Only kivitel, move and new-pair rows have animals to '
+                                           'choose.', parent=d)
+            busy_ids = used_elsewhere(ch)
+            if k == 'term_breeders':
+                pair = col.active_pair(ch['cage'])
+                pool = [(b, col.breeders[b]['sex'], '', col.breeders[b]['birth'], '')
+                        for b in col.pair_members(pair) if b in col.breeders]
+                cur = set(v['ids'])
+            else:
+                cages = v.get('src') or [ch['cage']] if k == 'new_pair' else [ch['cage']]
+                pool = [(m['id'], m['sex'], m['mark'], m['birth'], col.card_name(m['cage']))
+                        for c_ in cages for m in col.mice_in(c_)]
+                cur = set(v['ids']) if k != 'new_pair' else {u.split(':')[-1] for u in [v['male']] + v['females']}
+            want = {sx: sum(1 for i, s_, *_ in pool if i in cur and s_ == sx) for sx in ('M', 'F')}
+            w = tk.Toplevel(d)
+            w.title('Choose animals')
+            w.transient(d)
+            w.grab_set()
+            need = ('1 male and 1-2 females' if k == 'new_pair' else
+                    ' and '.join(f"{n} {'male' if sx == 'M' else 'female'}{'s' if n > 1 else ''}"
+                                 for sx, n in want.items() if n))
+            ttk.Label(w, text=f"{ch['what'].split(':')[0]} - tick {need}", style='Section.TLabel').pack(
+                anchor='w', padx=12, pady=(10, 4))
+            box = ttk.Frame(w)
+            box.pack(fill='both', padx=12)
+            vars_ = {}
+            for i, sx, mark, birth, cg in pool:
+                gt = col.mouse_gt_text(i) if i in col.mice else ''
+                procs = [p_['proc'] for p_ in col.procedures if i in _s(p_.get('animal')).replace(' ', '').split(',')]
+                txt = (f"{i}   {sx}   ear {mark or '-'}   born {fmt_date(birth) if birth else '?'}"
+                       + (f'   {cg}' if k == 'new_pair' else '') + (f'   {gt}' if gt else '')
+                       + (f"   ({', '.join(dict.fromkeys(procs))})" if procs else ''))
+                vars_[i] = tk.BooleanVar(value=i in cur)
+                other = busy_ids.get(i)
+                ttk.Checkbutton(box, text=txt + (f"   - now in: {other['what'].split(':')[0]} (ticking it swaps)"
+                                                 if other else ''), variable=vars_[i]).pack(anchor='w', pady=1)
+            bb = ttk.Frame(w)
+            bb.pack(fill='x', padx=12, pady=10)
+
+            def done():
+                ids = [i for i, *_ in pool if vars_[i].get()]
+                sexes = {sx: sum(1 for i, s_, *_ in pool if i in ids and s_ == sx) for sx in ('M', 'F')}
+                if not ids:
+                    return messagebox.showwarning('Choose animals', 'Tick at least one animal.', parent=w)
+                if k == 'new_pair' and (sexes['M'] != 1 or not 1 <= sexes['F'] <= 2):
+                    return messagebox.showwarning('Choose animals', 'A pair is 1 male and 1-2 females.', parent=w)
+                if k != 'new_pair' and sexes != want and not messagebox.askyesno(
+                        'Choose animals', f'The log row says {need}; you ticked {sexes["M"]} male(s) and '
+                        f'{sexes["F"]} female(s). Use these anyway?', parent=w):
+                    return
+                # an animal another row used: that row gets one of the animals freed here (same sex)
+                sex_of = {i: s_ for i, s_, *_ in pool}
+                freed = [i for i in cur if i not in ids]
+                swaps = []
+                for i in ids:
+                    o = busy_ids.get(i)
+                    if not o or i in cur:
+                        continue
+                    sub = next((f for f in freed if sex_of.get(f) == sex_of[i]), None)
+                    if sub is None:
+                        return messagebox.showwarning(
+                            'Choose animals', f"{i} is used by: {o['what'].split(':')[0]}. Untick an animal of the "
+                            f"same sex here so that row can take it instead.", parent=w)
+                    freed.remove(sub)
+                    swaps.append((o, i, sub))
+                for o, old, new in swaps:
+                    set_row_ids(o, [new if x == old else x for x in row_ids(o)])
+                set_row_ids(ch, ids)
+                ch['apply'] = True
+                w.destroy()
+                idx = tree.index(sel[0])
+                draw()
+                tree.selection_set(tree.get_children()[idx])
+            ttk.Button(bb, text='Use these', style='Accent.TButton', command=done).pack(side='right')
+            ttk.Button(bb, text='Cancel', command=w.destroy).pack(side='right', padx=6)
+        tree.bind('<Double-1>', choose)
         draw()
         bar = ttk.Frame(d)
         bar.pack(fill='x', padx=10, pady=8)
@@ -5734,6 +5850,7 @@ def run_gui(path=None):
                     json.dump({k: v for k, v in data.items() if k != 'cards'}, fh, indent=2, ensure_ascii=False,
                               default=str)
         ttk.Button(bar, text='Save log rows as .json...', command=save_json).pack(side='left')
+        ttk.Button(bar, text='Choose animals...', command=choose).pack(side='left', padx=6)
 
         @guard
         def ok():

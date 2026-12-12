@@ -92,7 +92,7 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.3.0';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
@@ -640,7 +640,7 @@ function compareEvents(col, data){
         if (problem || !ids.length) { add(`Not enough mice for the new pair (${problem || 'none listed'})`, `${col.miceIn(cage).length} mice`, 'info'); continue; }
         const pp = pairParts[dest] || (pairParts[dest] = {M: [], F: [], keys: [], src: [], unsure: false, date, ev, cardTxt});
         ids.forEach(i => { pp[col.mice[i].sex].push(i); claimed.add(i); }); pp.keys.push(key); pp.src.push(cage); pp.unsure = pp.unsure || unsure.size > 0;
-        add(`Goes into the new pair in ${cardName(dest)}: ` + ids.map(i => `${i} (${col.mice[i].mark})`).join(', ') + ' (see the pair row)', '', 'info');
+        add(`Goes into the new pair in ${cardName(dest)} (see the pair row)`, '', 'info');
         continue; }
       const [ids, problem] = pickMice(col, cage, tm, tf, claimed);
       if (problem || !ids.length) { add(`Not enough mice to move (${problem || 'none listed'})`, `${col.miceIn(cage).length} mice`, 'info'); continue; }
@@ -657,7 +657,7 @@ function compareEvents(col, data){
     out.push({cage: dest, date: pp.date, key: pp.keys[0], keys: pp.keys, ev: pp.ev, app: 'no pair', kind: 'new_pair', apply: !pp.unsure,
       card: 'áthelyezés from ' + [...new Set(pp.src)].map(cardName).join(', '),
       what: `New breeding pair in ${cardName(dest)} (${line}): male ${lab(pp.M[0])} x female ${pp.F.map(lab).join(', ')}`,
-      value: {line, male: units[0], females: units.slice(1), setup: pp.date, note: 'from animal-house log'}});
+      value: {line, male: units[0], females: units.slice(1), setup: pp.date, note: 'from animal-house log', src: [...new Set(pp.src)]}});
   }
   return out;
 }
@@ -1040,30 +1040,80 @@ function pasted(){ try { review(parseRecords($('#pasteBox').value), 'Pasted'); }
 /* Cards are compared AFTER the ticked log rows (e.g. old mice taken out of a cage, then the new card for it). */
 function cardsAfterEvents(base, data, evApply){
   const sim = new Colony(base.meta, JSON.parse(JSON.stringify(base.v)));
-  const ev = compareEvents(sim, data); ev.forEach(x => { x.apply = evApply(x); });
+  const ev = compareEvents(sim, data); ev.forEach((x, i) => { const r = evApply(x, i); if (r && typeof r === 'object') Object.assign(x, r); else x.apply = r; });
   applyEvents(sim, new Changes(sim), ev);
   return {sim, ev, cards: compareCards(sim, data)};
 }
 const same = (a, b) => a.cage === b.cage && a.kind === b.kind && a.what === b.what;
+/* Which animals a log row uses, and changing them (the person picks them on the review screen) */
+const CHOOSABLE = ['term_mice', 'move', 'new_pair'];
+function rowIds(x){ const v = x.value || {}; return x.kind === 'new_pair' ? [v.male, ...v.females].map(u => u.split(':').pop()) : [...(v.ids || [])]; }
+function setRowIds(col, x, ids){
+  const v = x.value;
+  if (x.kind === 'new_pair') { const ms = ids.filter(i => col.mice[i].sex === 'M'), fs = ids.filter(i => col.mice[i].sex === 'F');
+    v.male = 'mouse:' + ms[0]; v.females = fs.map(f => 'mouse:' + f); v.line = pairLine(col, '', [v.male, ...v.females]);
+    const lab = i => `${i} (${cardName(col.mice[i].cage)}, ear ${col.mice[i].mark})`;
+    x.what = `New breeding pair in ${cardName(x.cage)} (${v.line}): male ${lab(ms[0])} x female ${fs.map(lab).join(', ')}`; }
+  else { v.ids = ids; x.what = x.what.split(':')[0] + ': ' + ids.map(i => `${i} (${col.mice[i].mark})`).join(', '); }
+  x.picked = true;
+}
+function chooseAnimals(col, evCh, i, after){
+  const x = evCh[i], v = x.value, cur = new Set(rowIds(x));
+  const busyMap = {}; evCh.forEach(o => { if (o !== x && o.apply && CHOOSABLE.includes(o.kind)) rowIds(o).forEach(id => { busyMap[id] = o; }); });
+  const cages = x.kind === 'new_pair' ? (v.src || []) : [x.cage];
+  const pool = cages.flatMap(c => col.miceIn(c));
+  const want = {M: pool.filter(m => cur.has(m.id) && m.sex === 'M').length, F: pool.filter(m => cur.has(m.id) && m.sex === 'F').length};
+  const need = x.kind === 'new_pair' ? '1 male and 1-2 females' : [['M', 'male'], ['F', 'female']].filter(([k]) => want[k]).map(([k, w]) => `${want[k]} ${w}${want[k] > 1 ? 's' : ''}`).join(' and ');
+  const procs = id => [...new Set(col.procs.filter(p => p.animal.replace(/\s/g, '').split(',').includes(id)).map(p => p.proc))];
+  const d = document.createElement('div'); d.className = 'busy';
+  d.innerHTML = `<div style="max-width:94%;max-height:85vh;overflow:auto"><b>${esc(x.what.split(':')[0])}</b><div class="sub">Tick ${esc(need)}</div>
+    <div class="list">${pool.map(m => { const o = busyMap[m.id], pr = procs(m.id);
+      return `<label class="item"><input type="checkbox" class="chk ca" value="${m.id}" ${cur.has(m.id) ? 'checked' : ''}><div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}${x.kind === 'new_pair' ? ' · ' + esc(cardName(m.cage)) : ''}
+        <div class="sub">born ${esc(m.birth || '?')} · ${esc(gtPretty(col.mouseGt(m.id)) || 'genotype ?')}${pr.length ? ' · ' + esc(pr.join(', ')) : ''}${o ? ' · now in: ' + esc(o.what.split(':')[0]) + ' (ticking swaps)' : ''}</div></div></label>`; }).join('')}</div>
+    <div class="btns"><button class="b" data-ok>Use these</button><button class="b2" data-no>Cancel</button></div></div>`;
+  document.body.appendChild(d);
+  d.querySelector('[data-no]').onclick = () => d.remove();
+  d.querySelector('[data-ok]').onclick = () => {
+    const ids = [...d.querySelectorAll('.ca:checked')].map(c => c.value), sx = {M: 0, F: 0};
+    ids.forEach(id => sx[col.mice[id].sex]++);
+    if (!ids.length) return alert('Tick at least one animal.');
+    if (x.kind === 'new_pair' && (sx.M !== 1 || sx.F < 1 || sx.F > 2)) return alert('A pair is 1 male and 1-2 females.');
+    if (x.kind !== 'new_pair' && (sx.M !== want.M || sx.F !== want.F) && !confirm(`The log row says ${need}; you ticked ${sx.M} male(s) and ${sx.F} female(s). Use these anyway?`)) return;
+    const freed = [...cur].filter(id => !ids.includes(id)), swaps = [];
+    for (const id of ids) { const o = busyMap[id]; if (!o || cur.has(id)) continue;
+      const k = freed.findIndex(f => col.mice[f].sex === col.mice[id].sex);
+      if (k < 0) return alert(`${id} is used by: ${o.what.split(':')[0]}. Untick an animal of the same sex here so that row can take it instead.`);
+      swaps.push([o, id, freed.splice(k, 1)[0]]); }
+    for (const [o, old, nw] of swaps) setRowIds(col, o, rowIds(o).map(z => z === old ? nw : z));
+    setRowIds(col, x, ids); x.apply = true; d.remove(); after(); };
+}
 async function review(data, label){
   try { await busy('Comparing with the latest colony...', async () => { col = await fetchColony(); loadedAt = new Date(); }); } catch (e) { return toast(e.message, true); }
   const evCh = compareEvents(col, data);
-  let cardCh = cardsAfterEvents(col, data, x => { const o = evCh.find(y => y.key === x.key && y.what === x.what); return !!(o && o.apply); }).cards;
+  // the same log row of a fresh comparison: same position, key and kind -> take the choices made on this screen
+  const fromScreen = (x, i) => { const o = evCh[i] && evCh[i].key === x.key && evCh[i].kind === x.kind ? evCh[i] : evCh.find(y => y.key === x.key && y.what === x.what);
+    if (!o) return {apply: false}; const r = {apply: !!o.apply}; if (o.picked) { r.value = JSON.parse(JSON.stringify(o.value)); r.what = o.what; } return r; };
+  let cardCh = cardsAfterEvents(col, data, fromScreen).cards;
   const row = (x, i, grp) => `<label class="item ${x.kind === 'info' ? 'off' : ''}"><input type="checkbox" class="chk" data-g="${grp}" data-i="${i}" ${x.apply ? 'checked' : ''} ${x.kind === 'info' ? 'disabled' : ''}>
-    <div class="grow"><div><b>${esc(cardName(x.cage))}</b>${x.date ? ' · ' + esc(x.date) : ''} · ${esc(x.what)}</div><div class="sub">${x.app ? 'app: ' + esc(x.app) + ' · ' : ''}${esc(grp === 'c' ? 'card: ' : 'log: ')}${esc(x.card)}</div></div></label>`;
+    <div class="grow"><div><b>${esc(cardName(x.cage))}</b>${x.date ? ' · ' + esc(x.date) : ''} · ${esc(x.what)}</div><div class="sub">${x.app ? 'app: ' + esc(x.app) + ' · ' : ''}${esc(grp === 'c' ? 'card: ' : 'log: ')}${esc(x.card)}</div>
+    ${grp === 'e' && CHOOSABLE.includes(x.kind) ? `<button class="chip" type="button" data-choose="${i}" style="margin-top:4px">Choose animals</button>` : ''}</div></label>`;
+  const evHtml = () => evCh.length ? `<h3>Log rows (${data.events.length})</h3><div class="list rv">${evCh.map((x, i) => row(x, i, 'e')).join('')}</div>` : '';
   const cardsHtml = () => cardCh.length ? `<h3>Cage cards (${data.cards.length})</h3><div class="list rv">${cardCh.map((x, i) => row(x, i, 'c')).join('')}</div>`
     : (data.cards.length ? `<p class="sub">${data.cards.length} card(s) match the colony.</p>` : '');
   sheet(`<div class="row"><h2 class="grow">${esc(label)} - review</h2><button class="b2" onclick="closeSheet()">Cancel</button></div>
     <p class="sub">Check every row against the card / log page. Grey rows are information only. Unclear readings start unticked.${evCh.length && data.cards.length ? ' The cards are compared with the colony as it will be after the ticked log rows.' : ''}</p>
-    ${evCh.length ? `<h3>Log rows (${data.events.length})</h3><div class="list rv">${evCh.map((x, i) => row(x, i, 'e')).join('')}</div>` : ''}
+    <div id="evPart">${evHtml()}</div>
     <div id="cardsPart">${cardsHtml()}</div>
     <div class="btns"><button class="b" id="rGo">Apply ticked</button></div>`, s => {
+    const recompareCards = () => { const keep = cardCh.filter(x => x.kind !== 'info');   // log rows changed: compare the cards again
+      cardCh = cardsAfterEvents(col, data, fromScreen).cards;
+      cardCh.forEach(x => { const o = keep.find(y => same(x, y)); if (o) x.apply = o.apply; });
+      s.querySelector('#cardsPart').innerHTML = cardsHtml(); };
+    s.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-choose]'); if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      chooseAnimals(col, evCh, +b.dataset.choose, () => { s.querySelector('#evPart').innerHTML = evHtml(); recompareCards(); }); }, true);
     s.addEventListener('change', e => { const t = e.target; if (!t.dataset || !t.dataset.g) return;
-      if (t.dataset.g === 'e') { evCh[+t.dataset.i].apply = t.checked;      // log rows changed: compare the cards again
-        const keep = cardCh.filter(x => x.kind !== 'info');
-        cardCh = cardsAfterEvents(col, data, x => { const o = evCh.find(y => y.key === x.key && y.what === x.what); return !!(o && o.apply); }).cards;
-        cardCh.forEach(x => { const o = keep.find(y => same(x, y)); if (o) x.apply = o.apply; });
-        s.querySelector('#cardsPart').innerHTML = cardsHtml(); }
+      if (t.dataset.g === 'e') { evCh[+t.dataset.i].apply = t.checked; recompareCards(); }
       else cardCh[+t.dataset.i].apply = t.checked; });
     s.querySelector('#rGo').onclick = async () => {
       const nT = evCh.filter(x => x.apply && x.kind === 'term_mice').length;
@@ -1072,7 +1122,9 @@ async function review(data, label){
       if (!confirm(`Apply ${todo} change(s)?` + (nT ? ` ${nT} of them take out mice.` : ''))) return;
       try { await commit('Saving to the shared sheet...', (fc, ch) => {
           // log rows first, then the cards - on the latest sheet, keeping only the rows ticked on this screen
-          const ev = compareEvents(fc, data); ev.forEach(x => { const o = evCh.find(y => y.key === x.key && y.what === x.what); x.apply = !!(o && o.apply); });
+          const ev = compareEvents(fc, data); ev.forEach((x, i) => Object.assign(x, fromScreen(x, i)));
+          for (const x of ev) if (x.apply && CHOOSABLE.includes(x.kind) && rowIds(x).some(id => !fc.mice[id] || fc.mice[id].status !== 'Alive'))
+            throw new Error('Some of the chosen animals changed meanwhile - open the review again.');
           applyEvents(fc, ch, ev);
           const cc = compareCards(fc, data); cc.forEach(x => { const o = cardCh.find(y => same(x, y)); x.apply = !!(o && o.apply); });
           if (cc.some(x => x.apply && x.kind !== 'info')) applyCards(fc, ch, cc, data.read_on); });
