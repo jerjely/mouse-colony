@@ -92,7 +92,7 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
@@ -113,6 +113,9 @@ const PROC_PRESETS = [
   {label: 'Other', proc: 'Other', icon: '✏️', fields: ['What']}];
 const OUTCOMES = ['Terminated - experiment','Terminated - tissue / perfusion','Culled - over age','Culled - wrong genotype',
   'Culled - surplus','Culled - health','Found dead','Transferred out'];
+/* Taken out of the facility alive, to the lab's own animal room: the mice stay alive in a "Lab" cage named after
+   the facility cage they came from (LABIIA3e = "Lab · II/A/3/e"); same as the desktop program */
+const TO_LAB = 'Alive - to my lab animal house', LAB_PROC = 'Moved to lab animal house';
 const DEFAULT_LOCI = {'PV-Cre':'PV-Cre','GCaMP3-Thy1':'Thy1-GCaMP3','FL-Cx36KO':'Cx36-flox','Cx36KO + PV-Cre':'Cx36-flox; PV-Cre',
   'CX3CR1KO (-/-)':'Cx3cr1-KO','CX3CR1KO + Bl6':'Cx3cr1-KO','GCaMP3-Thy1 + CarCre':'Thy1-GCaMP3; CarCre','Cas9 + PV-Cre':'Cas9; PV-Cre','C57Bl6J':''};
 const EVENTS_SHEET = 'Imported events', EVENTS_HEAD = ['Key','Date','Cage','Event','Details','Imported on','By'];
@@ -150,13 +153,14 @@ function parseGt(t){ const o = {}; for (const p of String(t||'').split(';')) { c
 function formatGt(d){ return Object.entries(d||{}).filter(([k,v]) => v && v !== '?').map(([k,v]) => `${k}: ${v}`).join('; '); }
 function gtPretty(d){ return Object.entries(d||{}).map(([k,v]) => `${k} ${GT_SHORT[v.replace('*','')] || v}${v.endsWith('*')?'*':''}`).join('; '); }
 function normCage(text){
-  const t = String(text||'').replace(/[\s/\\|.\-]/g,'');
+  const t = String(text||'').replace(/[\s/\\|.\-·:]/g,'');
+  if (/^lab/i.test(t)) return 'LAB' + normCage(t.slice(3));
   const m = t.match(/^(I{1,3}|IV|V|1{1,3})([A-Za-z])(\d+)([A-Za-z])$/);
   if (!m) return t;
   const rack = {'1':'I','11':'II','111':'III'}[m[1]] || m[1].toUpperCase();
   return `${rack}${m[2].toUpperCase()}${m[3]}${m[4].toLowerCase()}`;
 }
-function cardName(c){ const m = String(c||'').match(/^(I{1,3}|IV|V)([A-Z])(\d+)([a-z])$/); return m ? `${m[1]}/${m[2]}/${m[3]}/${m[4]}` : (c||''); }
+function cardName(c){ if (String(c||'').startsWith('LAB')) return 'Lab · ' + cardName(String(c).slice(3)); const m = String(c||'').match(/^(I{1,3}|IV|V)([A-Z])(\d+)([a-z])$/); return m ? `${m[1]}/${m[2]}/${m[3]}/${m[4]}` : (c||''); }
 function colLetter(c){ let s = ''; while (c > 0) { const r = (c-1) % 26; s = String.fromCharCode(65+r) + s; c = Math.floor((c-1)/26); } return s; }
 function mendel(a, b){
   const p = {hom:1, het:.5, wt:0}, pm = p[a], pf = p[b];
@@ -429,6 +433,25 @@ function moveMice(col, ch, ids, dest){
   for (const c of [...olds, dest]) ch.syncCount(c);
   ch.summary.push(`moved ${ids.length} to ${cardName(dest)}`);
 }
+function ensureCage(col, ch, name){   // a new row on the Cages sheet (with its formulas), e.g. a Lab cage
+  if (col.cageRow[name]) return;
+  const r = ch.append('Cages', [name]);
+  ch.row('Cages', r, [`=IF(F${r}="","",TODAY()-F${r})`, `=IF(G${r}="","",ROUND(G${r}/30.44,1))`,
+    `=IF(OR(F${r}="",D${r}="TP",D${r}=""),"",IF(G${r}<Settings!$B$4,"Too young",IF(G${r}<=Settings!$B$5,"Yes","Too old")))`], 7);
+  col.cageRow[name] = r;
+  col.cages.push({row: r, cage: name, line: '', sex: '', count: 0, birth: '', sire: '', dam: '', note: '', reserved: '', gt: {}});
+}
+function toLab(col, ch, ids, o){
+  const groups = {};
+  for (const id of ids) { const m = col.mice[id]; if (!m || m.status !== 'Alive') throw new Error(id + ' is not a living mouse - reload.');
+    if (!m.cage.startsWith('LAB')) (groups[m.cage] || (groups[m.cage] = [])).push(id); }
+  for (const [src, g] of Object.entries(groups)) { const dest = 'LAB' + src;
+    ensureCage(col, ch, dest); moveMice(col, ch, g, dest);
+    ch.cage(dest, {note: `Lab animal house since ${o.date} (from ${cardName(src)})`});
+    logProcedure(col, ch, dest, g, {date: o.date, proc: LAB_PROC, details: `from ${cardName(src)}` + (o.reason ? '; ' + o.reason : ''),
+      person: o.person, notes: o.notes}, false); }
+  ch.summary.push(`${ids.length} to the lab animal house`);
+}
 function recordGenotypes(col, ch, results, o){
   const byCage = {};
   for (const [id, g] of Object.entries(results)) { const m = col.mice[id];
@@ -668,6 +691,8 @@ function applyEvents(col, ch, changes){
       person: S_(ev.person) || cfg.user, notes: 'animal-house log: ' + S_(ev.event_as_written || ev.event)});
     else if (x.kind === 'move') moveMice(col, ch, v.ids, v.dest);
     else if (x.kind === 'new_pair') createPair(col, ch, x.cage, v.line, v.male, v.females, v.setup, v.note);
+    else if (x.kind === 'to_lab') toLab(col, ch, v.ids, {date: x.date, reason: ev.severity ? 'severity ' + ev.severity : '',
+      person: S_(ev.person) || cfg.user, notes: 'animal-house log: ' + S_(ev.event_as_written || ev.event)});
     for (const k of x.keys || [x.key]) if (!logged.has(k)) { logged.add(k); n++;
       if (!col.meta.sheets[EVENTS_SHEET] && !ch.newSheets.includes(EVENTS_SHEET)) { ch.newSheets.push(EVENTS_SHEET); ch.row(EVENTS_SHEET, 1, EVENTS_HEAD); ch.free[EVENTS_SHEET] = 2; }
       ch.append(EVENTS_SHEET, [k, {d: x.date}, cardName(x.cage), eventKind(ev), x.what.slice(0, 200), {d: col.today}, cfg.user || null]); } }
@@ -832,8 +857,8 @@ function render(){
   else if (tab === 'todo') M.innerHTML = todoView();
 }
 function cagesView(){
-  const q = filt.q.trim().toLowerCase(), racks = [...new Set(col.cages.map(c => (c.cage.match(/^[IV]+[A-Z]/) || [''])[0]))].filter(Boolean);
-  let list = col.cages.filter(c => filt.rack === 'all' || c.cage.startsWith(filt.rack) && /\d/.test(c.cage[filt.rack.length]));
+  const q = filt.q.trim().toLowerCase(), racks = [...new Set(col.cages.map(c => (c.cage.match(/^(LAB|[IV]+[A-Z])/) || [''])[0]))].filter(Boolean);
+  let list = col.cages.filter(c => filt.rack === 'all' || c.cage.startsWith(filt.rack) && (filt.rack === 'LAB' || /\d/.test(c.cage[filt.rack.length])));
   if (filt.empty !== true) list = list.filter(c => c.line || c.count || col.activePair(c.cage));
   if (q) { const qq = normCage(q).toLowerCase();
     list = list.filter(c => { const p = col.activePair(c.cage);
@@ -853,7 +878,7 @@ function cagesView(){
     else sub = 'empty';
     return `<div class="item" onclick="openCage('${c.cage}')"><div class="code">${esc(cardName(c.cage))}</div><div class="grow"><div>${esc(p ? p.line : c.line || '—')}</div><div class="sub">${esc(sub)}</div></div>${right}</div>`; }).join('');
   return `<input type="search" placeholder="Search cage, line, mouse or breeder ID" value="${esc(filt.q)}" oninput="filt.q=this.value;store('mc_filt',filt);redrawList()">
-  <div class="chips" style="margin-top:8px">${['all', ...racks].map(r => `<button class="chip ${filt.rack === r ? 'on' : ''}" onclick="filt.rack='${r}';store('mc_filt',filt);render()">${r === 'all' ? 'All' : esc(r.replace(/^([IV]+)/, '$1/'))}</button>`).join('')}
+  <div class="chips" style="margin-top:8px">${['all', ...racks].map(r => `<button class="chip ${filt.rack === r ? 'on' : ''}" onclick="filt.rack='${r}';store('mc_filt',filt);render()">${r === 'all' ? 'All' : r === 'LAB' ? 'My animal house' : esc(r.replace(/^([IV]+)/, '$1/'))}</button>`).join('')}
   <button class="chip ${filt.empty ? 'on' : ''}" onclick="filt.empty=!filt.empty;store('mc_filt',filt);render()">Show empty</button></div>
   <div class="chips"><span class="sub" style="align-self:center">Sort:</span>${[['cage','Cage'],['old','Oldest first'],['young','Youngest first']].map(([k, l]) =>
     `<button class="chip ${(filt.sort || 'cage') === k ? 'on' : ''}" onclick="filt.sort='${k}';store('mc_filt',filt);render()">${l}</button>`).join('')}</div>
@@ -886,7 +911,7 @@ function openCage(cg){
   else if (mice.length) { body = `<div class="list">${mice.map(m => `<label class="item"><input type="checkbox" class="chk" value="${m.id}"><div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}
       <div class="sub">${esc(gtPretty(col.mouseGt(m.id)) || 'no alleles tracked')}</div></div>${m.todo ? '<span class="pill todo">genotype</span>' : ''}</label>`).join('')}</div>
       <div class="sub">${esc(c.line)} · born ${esc(c.birth || '?')} (${months(col.age(c.birth))})${c.sire ? ` · parents ${esc(c.sire)} × ${esc(c.dam || '?')}` : ''}${c.note ? ' · ' + esc(c.note) : ''}</div>
-      <div class="btns"><button class="b danger" onclick="kivitelDialog('${cg}')">Kivitel</button><button class="b2" onclick="moveDialog('${cg}')">Move</button>
+      <div class="btns"><button class="b danger" onclick="kivitelDialog('${cg}')">Kivitel</button>${cg.startsWith('LAB') ? '' : `<button class="b2" onclick="kivitelDialog('${cg}', true)">→ My animal house</button>`}<button class="b2" onclick="moveDialog('${cg}')">Move</button>
       <button class="b" onclick="procDialog('${cg}')">+ Procedure</button>
       <button class="b2" onclick="genotypeDialog('${cg}')">Genotypes</button><button class="b2" onclick="cardForm('${cg}')">Card</button></div>
       <small class="k">Tick mice first for Kivitel / Move / Procedure (nothing ticked = choose in the next step).</small>`; }
@@ -901,23 +926,29 @@ function openCage(cg){
 function ticked(){ return [...document.querySelectorAll('#layer input.chk:checked')].map(x => x.value); }
 function miceChecklist(cg, pre){ return `<div class="list">${col.miceIn(cg).map(m => `<label class="item"><input type="checkbox" class="chk mk" value="${m.id}" ${pre.includes(m.id) ? 'checked' : ''}>
   <div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}</div></label>`).join('')}</div>`; }
-function kivitelDialog(cg){
+function kivitelDialog(cg, toLabPreset){
   const pre = ticked();
-  sheet(`<h2>Kivitel - ${esc(cardName(cg))}</h2><p class="sub">The ticked mice go to the Terminated history.</p>${miceChecklist(cg, pre)}
+  sheet(`<h2>Kivitel - ${esc(cardName(cg))}</h2><p class="sub" id="kHint"></p>${miceChecklist(cg, pre)}
     <label class="f">Date</label><input type="date" id="kDate" value="${todayISO()}">
-    <label class="f">Outcome</label><select id="kOut">${OUTCOMES.map(o => `<option>${esc(o)}</option>`).join('')}</select>
+    <label class="f">Outcome</label><select id="kOut">${[...OUTCOMES, TO_LAB].map(o => `<option ${toLabPreset && o === TO_LAB ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
     <label class="f">Severity / reason</label><input id="kReason" value="severity 4BA">
     <label class="f">Person</label><input id="kPerson" value="${esc(cfg.user)}">
     <label class="f">Notes</label><input id="kNotes">
     <div class="btns"><button class="b danger" id="kGo">Take out</button><button class="b2" onclick="closeSheet()">Cancel</button></div>`, s => {
+    const hint = () => { const lab = s.querySelector('#kOut').value === TO_LAB;
+      s.querySelector('#kHint').textContent = lab ? `The ticked mice stay alive in "Lab · ${cardName(cg)}" (your animal house); ${cardName(cg)} is freed.` : 'The ticked mice go to the Terminated history.';
+      s.querySelector('#kGo').className = lab ? 'b' : 'b danger'; s.querySelector('#kGo').textContent = lab ? 'Move to my animal house' : 'Take out'; };
+    s.querySelector('#kOut').onchange = hint; hint();
     s.querySelector('#kGo').onclick = async () => { const ids = [...s.querySelectorAll('.mk:checked')].map(x => x.value);
       if (!ids.length) return toast('Tick the mice that were taken out.');
       const o = {date: s.querySelector('#kDate').value || todayISO(), outcome: s.querySelector('#kOut').value, reason: s.querySelector('#kReason').value.trim(),
         person: s.querySelector('#kPerson').value.trim(), notes: s.querySelector('#kNotes').value.trim()};
-      if (!confirm(`Take out ${ids.length} mice from ${cardName(cg)}?`)) return;
+      const lab = o.outcome === TO_LAB;
+      if (!confirm(lab ? `Move ${ids.length} mice from ${cardName(cg)} to your lab animal house (alive)?` : `Take out ${ids.length} mice from ${cardName(cg)}?`)) return;
       try { await commit('Saving to the shared sheet...', (fc, ch) => { const ok = ids.filter(i => fc.mice[i] && fc.mice[i].status === 'Alive');
-          if (ok.length !== ids.length) throw new Error('Someone changed this cage meanwhile - check it again.'); termMice(fc, ch, ok, o); });
-        closeSheet(); render(); toast(`${ids.length} mice taken out.`); } catch (e) { if (e) toast(e.message, true); } };
+          if (ok.length !== ids.length) throw new Error('Someone changed this cage meanwhile - check it again.');
+          if (lab) toLab(fc, ch, ok, o); else termMice(fc, ch, ok, o); });
+        closeSheet(); render(); toast(lab ? `${ids.length} mice moved to your animal house.` : `${ids.length} mice taken out.`); } catch (e) { if (e) toast(e.message, true); } };
   });
 }
 function moveDialog(cg){
@@ -1046,7 +1077,7 @@ function cardsAfterEvents(base, data, evApply){
 }
 const same = (a, b) => a.cage === b.cage && a.kind === b.kind && a.what === b.what;
 /* Which animals a log row uses, and changing them (the person picks them on the review screen) */
-const CHOOSABLE = ['term_mice', 'move', 'new_pair'];
+const CHOOSABLE = ['term_mice', 'move', 'new_pair', 'to_lab'];
 function rowIds(x){ const v = x.value || {}; return x.kind === 'new_pair' ? [v.male, ...v.females].map(u => u.split(':').pop()) : [...(v.ids || [])]; }
 function setRowIds(col, x, ids){
   const v = x.value;
@@ -1070,6 +1101,7 @@ function chooseAnimals(col, evCh, i, after){
     <div class="list">${pool.map(m => { const o = busyMap[m.id], pr = procs(m.id);
       return `<label class="item"><input type="checkbox" class="chk ca" value="${m.id}" ${cur.has(m.id) ? 'checked' : ''}><div class="grow"><b>${esc(m.mark)}</b> · ${esc(m.id)} · ${esc(m.sex)}${x.kind === 'new_pair' ? ' · ' + esc(cardName(m.cage)) : ''}
         <div class="sub">born ${esc(m.birth || '?')} · ${esc(gtPretty(col.mouseGt(m.id)) || 'genotype ?')}${pr.length ? ' · ' + esc(pr.join(', ')) : ''}${o ? ' · now in: ' + esc(o.what.split(':')[0]) + ' (ticking swaps)' : ''}</div></div></label>`; }).join('')}</div>
+    ${['term_mice', 'to_lab'].includes(x.kind) ? `<label class="item"><input type="checkbox" class="chk" data-lab ${x.kind === 'to_lab' ? 'checked' : ''}><div class="grow"><b>Alive - taken to my lab animal house</b><div class="sub">not terminated; the facility cage is freed</div></div></label>` : ''}
     <div class="btns"><button class="b" data-ok>Use these</button><button class="b2" data-no>Cancel</button></div></div>`;
   document.body.appendChild(d);
   d.querySelector('[data-no]').onclick = () => d.remove();
@@ -1085,14 +1117,16 @@ function chooseAnimals(col, evCh, i, after){
       if (k < 0) return alert(`${id} is used by: ${o.what.split(':')[0]}. Untick an animal of the same sex here so that row can take it instead.`);
       swaps.push([o, id, freed.splice(k, 1)[0]]); }
     for (const [o, old, nw] of swaps) setRowIds(col, o, rowIds(o).map(z => z === old ? nw : z));
+    const labBox = d.querySelector('[data-lab]');
+    if (labBox) { x.kind = labBox.checked ? 'to_lab' : 'term_mice'; x.what = (labBox.checked ? 'To my lab animal house (alive)' : 'Taken out (kivitel)') + ':'; }
     setRowIds(col, x, ids); x.apply = true; d.remove(); after(); };
 }
 async function review(data, label){
   try { await busy('Comparing with the latest colony...', async () => { col = await fetchColony(); loadedAt = new Date(); }); } catch (e) { return toast(e.message, true); }
   const evCh = compareEvents(col, data);
   // the same log row of a fresh comparison: same position, key and kind -> take the choices made on this screen
-  const fromScreen = (x, i) => { const o = evCh[i] && evCh[i].key === x.key && evCh[i].kind === x.kind ? evCh[i] : evCh.find(y => y.key === x.key && y.what === x.what);
-    if (!o) return {apply: false}; const r = {apply: !!o.apply}; if (o.picked) { r.value = JSON.parse(JSON.stringify(o.value)); r.what = o.what; } return r; };
+  const fromScreen = (x, i) => { const o = evCh[i] && evCh[i].key === x.key ? evCh[i] : evCh.find(y => y.key === x.key && (y.what === x.what || y.picked));
+    if (!o) return {apply: false}; const r = {apply: !!o.apply}; if (o.picked) { r.value = JSON.parse(JSON.stringify(o.value)); r.what = o.what; r.kind = o.kind; } return r; };
   let cardCh = cardsAfterEvents(col, data, fromScreen).cards;
   const row = (x, i, grp) => `<label class="item ${x.kind === 'info' ? 'off' : ''}"><input type="checkbox" class="chk" data-g="${grp}" data-i="${i}" ${x.apply ? 'checked' : ''} ${x.kind === 'info' ? 'disabled' : ''}>
     <div class="grow"><div><b>${esc(cardName(x.cage))}</b>${x.date ? ' · ' + esc(x.date) : ''} · ${esc(x.what)}</div><div class="sub">${x.app ? 'app: ' + esc(x.app) + ' · ' : ''}${esc(grp === 'c' ? 'card: ' : 'log: ')}${esc(x.card)}</div>

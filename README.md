@@ -45,6 +45,19 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## Animals taken to my lab animal house (version 2.8)
+
+Mice taken out of the facility alive (kivitel on the log) but kept in the lab's own animal room - for a virus
+injection, Neuropixels surgery, a cranial window... - are not terminated: they move to a **Lab cage** named after the
+facility cage they came from (*Lab · II/A/3/e*), so the facility cage is freed. A *Moved to lab animal house*
+procedure goes into their history. Later procedures and the final kivitel are recorded on the Lab cage as usual.
+
+- **Desktop:** All mice -> select the cage (tick mice) -> **To my animal house...**, or choose the outcome
+  *Alive - to my lab animal house* in *Terminate / remove*.
+- **Phone:** in a cage, **→ My animal house** (or that outcome in *Kivitel*); the cage list has a
+  **My animal house** filter.
+- **Log review:** open a kivitel row (*Choose animals*) and tick *Alive - taken to my lab animal house*.
+
 ## Updating from inside the program (version 2.7)
 
 When a newer release is out, the start-up notice (or a click on the version number, top right) offers

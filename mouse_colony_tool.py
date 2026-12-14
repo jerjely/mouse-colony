@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.7.0'
+VERSION = '2.8.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -166,6 +166,11 @@ PROCEDURE_TYPES = ['AAV injection', 'Injection (other)', 'Surgery', 'Cranial win
                    'Electrophysiology', 'Health check', 'Other']
 OUTCOMES = ['Terminated - experiment', 'Terminated - tissue / perfusion', 'Culled - over age',
             'Culled - wrong genotype', 'Culled - surplus', 'Culled - health', 'Found dead', 'Transferred out']
+# taken out of the animal facility alive, into the lab's own animal room: the mice stay in the colony (alive) in a
+# "Lab" cage named after the facility cage they came from (LABIIA3e = "Lab · II/A/3/e"); procedures and the final
+# kivitel are logged there as usual
+TO_LAB = 'Alive - to my lab animal house'
+LAB_PROC = 'Moved to lab animal house'
 GONE = ('Retired', 'Terminated')
 EVENTS_SHEET = 'Imported events'
 EVENTS_HEAD = ['Key', 'Date', 'Cage', 'Event', 'Details', 'Imported on', 'By']
@@ -1765,12 +1770,16 @@ class Colony:
 
     @staticmethod
     def card_name(cage):
-        """'IIA4e' -> 'II/A/4/e' (as written on the cage cards)."""
+        """'IIA4e' -> 'II/A/4/e' (as written on the cage cards); 'LABIIA4e' -> 'Lab · II/A/4/e'."""
+        if (cage or '').startswith('LAB'):
+            return 'Lab · ' + Colony.card_name(cage[3:])
         m = re.match(r'^(I{1,3}|IV|V)([A-Z])(\d+)([a-z])$', cage or '')
         return '/'.join(m.groups()) if m else cage
 
     @staticmethod
     def rack(cage):
+        if (cage or '').startswith('LAB'):
+            return 'Lab'
         m = re.match(r'^(I{1,3}|IV|V)([A-Z])', cage or '')
         return f'{m.group(1)}/{m.group(2)}' if m else '?'
 
@@ -1818,7 +1827,9 @@ class Colony:
                     row['animals'] += '  (' + ', '.join(m['mark'] for m in row['mice']) + ')'
                 elif row['count']:
                     row['animals'] += '  (no mouse IDs)'
-                if c['note'] and 'terminat' in c['note'].lower():
+                if c['cage'].startswith('LAB'):
+                    row['status'], row['tag'] = 'In my lab animal house (out of the facility)', 'info'
+                elif c['note'] and 'terminat' in c['note'].lower():
                     row['status'], row['tag'] = 'Terminate (see note)', 'Terminate'
                 elif a is None:
                     row['status'], row['tag'] = 'NO DATE', 'NO DATE'
@@ -2216,8 +2227,10 @@ class Colony:
     # ---------------- cage-card import (JSON made from photos) ----------------
     @staticmethod
     def norm_cage(text):
-        """'II/A/4/e', 'IIA4e', 'II A 4 e' -> 'IIA4e'"""
-        t = re.sub(r'[\s/\\|.-]', '', str(text or ''))
+        """'II/A/4/e', 'IIA4e', 'II A 4 e' -> 'IIA4e'; 'Lab · II/A/4/e' -> 'LABIIA4e'"""
+        t = re.sub(r'[\s/\\|.\-·:]', '', str(text or ''))
+        if t.upper().startswith('LAB'):
+            return 'LAB' + Colony.norm_cage(t[3:])
         m = re.match(r'^(I{1,3}|IV|V|1{1,3})([A-Za-z])(\d+)([A-Za-z])$', t)
         if not m:
             return t
@@ -3032,6 +3045,28 @@ class Colony:
             self._sync_count(wb, c)
         self._save(wb)
 
+    def to_lab(self, ids, date=None, person='', notes='', reason=''):
+        """Mice leave the facility alive for the lab's own animal room: each goes to the Lab cage of the facility
+        cage it came from (the facility cage is freed), and a 'Moved to lab animal house' procedure is logged."""
+        date = date or dt.date.today()
+        groups = {}
+        for i in ids:
+            m = self.mice.get(i)
+            if not m or m['status'] != 'Alive':
+                raise ValueError(f'{i} is not a living mouse.')
+            if m['cage'].startswith('LAB'):
+                continue
+            groups.setdefault(m['cage'], []).append(i)
+        for src, g in groups.items():
+            dest = 'LAB' + src
+            self.move_mice(g, dest)
+            wb = self._open_for_write()
+            self._set_cage(wb['Cages'], dest, note=f'Lab animal house since {date} (from {self.card_name(src)})')
+            self._save(wb)
+            self.log_procedure(date, LAB_PROC, details=f'from {self.card_name(src)}' + (f'; {reason}' if reason else ''),
+                               person=person, notes=notes, mice=g)
+        return len(ids)
+
     def _log_events(self, rows):
         wb = self._open_for_write()
         if EVENTS_SHEET not in wb.sheetnames:
@@ -3073,6 +3108,8 @@ class Colony:
                     self.move_mice(v['ids'], v['dest'])
                 elif ch['kind'] == 'new_pair':
                     self.create_pair_from_record(ch['cage'], v)
+                elif ch['kind'] == 'to_lab':
+                    self.to_lab(v['ids'], ch['date'], person=who, notes=kw['notes'], reason=kw['reason'])
                 for k_ in ch.get('keys') or [ch['key']]:
                     if k_ not in logged:
                         done.append((k_, ch['date'], ch['cage'], self.event_kind(ev), ch['what'][:200]))
@@ -3605,6 +3642,8 @@ def run_gui(path=None):
                                                                                                 padx=(4, 0))
     ttk.Button(amb, text='Terminate / remove...', command=lambda: term_for_selected_cage()).pack(side='left',
                                                                                               padx=4)
+    ttk.Button(amb, text='To my animal house...', command=lambda: lab_for_selected_cage()).pack(side='left',
+                                                                                             padx=(0, 4))
     ttk.Button(amb, text='Cage history', command=lambda: history_of_selected_cage()).pack(side='left')
     ttk.Separator(amb, orient='vertical').pack(side='left', fill='y', padx=8)
     ttk.Button(amb, text='Edit...', command=lambda: edit_selected_item()).pack(side='left')
@@ -4399,11 +4438,11 @@ def run_gui(path=None):
             refresh_all()
         ttk.Button(d, text='Save', style='Accent.TButton', command=ok).grid(row=r, column=1, sticky='e', padx=10, pady=10)
 
-    def terminate_dialog(cage=None, ids=None, preselect=()):
+    def terminate_dialog(cage=None, ids=None, preselect=(), outcome=None):
         """Stock cage (tick the mice) or breeders (pair members / selected breeders)."""
         col = state['col']
         d = tk.Toplevel(root)
-        d.title('Terminate / remove animals')
+        d.title('Move to my lab animal house' if outcome == TO_LAB else 'Terminate / remove animals')
         d.grab_set()
         pair = col.active_pair(cage) if cage else None
         if pair:
@@ -4444,8 +4483,8 @@ def run_gui(path=None):
                        ('Project', 'project'), ('Person', 'person'), ('Notes', 'notes')):
             ttk.Label(d, text=lab).grid(row=r, column=0, sticky='w', padx=10, pady=3)
             if k == 'outcome':
-                w = ttk.Combobox(d, values=OUTCOMES, width=30)
-                w.set(OUTCOMES[0])
+                w = ttk.Combobox(d, values=OUTCOMES + [TO_LAB], width=30)
+                w.set(outcome or OUTCOMES[0])
             elif k == 'person':
                 w = person_combo(d)
             elif k == 'project':
@@ -4486,6 +4525,23 @@ def run_gui(path=None):
                 messagebox.showerror('Outcome', 'Pick an outcome.', parent=d)
                 return
             kw = dict(reason=g['reason'], project=g['project'], person=g['person'], notes=g['notes'])
+            if g['outcome'] == TO_LAB:
+                if not get_mice:
+                    messagebox.showinfo('Lab animal house', 'Only stock mice with IDs can be moved to the lab animal '
+                                                            'house. For breeders, end the pair first.', parent=d)
+                    return
+                chosen = get_mice()
+                if not chosen:
+                    return
+                marks = ', '.join(f"{x} ({col.mice[x]['mark']})" for x in chosen)
+                if not messagebox.askyesno('Confirm', f"Move {marks} out of the facility to your lab animal house on "
+                                                      f"{day}? They stay alive in 'Lab · {col.card_name(cage)}'; "
+                                                      f"{col.card_name(cage)} is freed.", parent=d):
+                    return
+                col.to_lab(chosen, day, person=g['person'], notes=g['notes'], reason=g['reason'])
+                d.destroy()
+                refresh_all()
+                return
             if ids:
                 chosen = [x for x, v in checks.items() if v.get()]
                 if not chosen:
@@ -4531,6 +4587,12 @@ def run_gui(path=None):
         c = _sel_cage_or_msg()
         if c:
             terminate_dialog(cage=c['cage'], preselect=selected_mice())
+
+    @guard
+    def lab_for_selected_cage():
+        c = _sel_cage_or_msg()
+        if c:
+            terminate_dialog(cage=c['cage'], preselect=selected_mice(), outcome=TO_LAB)
 
     @guard
     def genotyping_for_selected():
@@ -5841,7 +5903,7 @@ def run_gui(path=None):
             iids.clear()
             for i, ch in enumerate(changes):
                 info = ch['kind'] == 'info'
-                tag = 'info' if info else ('off' if not ch['apply'] else 'on_move' if ch['kind'] in ('move', 'new_pair') else 'on')
+                tag = 'info' if info else ('off' if not ch['apply'] else 'on_move' if ch['kind'] in ('move', 'new_pair', 'to_lab') else 'on')
                 iid = tree.insert('', 'end', values=('info' if info else 'yes' if ch['apply'] else 'no',
                                                      fmt_date(ch['date']) if ch['date'] else '?',
                                                      col.card_name(ch['cage']), ch['what'], ch['app'], ch['card']),
@@ -5885,7 +5947,8 @@ def run_gui(path=None):
         def used_elsewhere(me):
             out = {}
             for o in changes:
-                if o is me or not o['apply'] or o['kind'] not in ('term_mice', 'move', 'new_pair', 'term_breeders'):
+                if o is me or not o['apply'] or o['kind'] not in ('term_mice', 'move', 'new_pair', 'term_breeders',
+                                                                   'to_lab'):
                     continue
                 for i in row_ids(o):
                     out[i] = o
@@ -5897,7 +5960,7 @@ def run_gui(path=None):
                 return messagebox.showinfo('Choose animals', 'Select a row first.', parent=d)
             ch = changes[iids[sel[0]]]
             k, v = ch['kind'], ch.get('value') or {}
-            if k not in ('term_mice', 'move', 'new_pair', 'term_breeders'):
+            if k not in ('term_mice', 'move', 'new_pair', 'term_breeders', 'to_lab'):
                 return messagebox.showinfo('Choose animals', 'Only kivitel, move and new-pair rows have animals to '
                                            'choose.', parent=d)
             busy_ids = used_elsewhere(ch)
@@ -5934,6 +5997,11 @@ def run_gui(path=None):
                 other = busy_ids.get(i)
                 ttk.Checkbutton(box, text=txt + (f"   - now in: {other['what'].split(':')[0]} (ticking it swaps)"
                                                  if other else ''), variable=vars_[i]).pack(anchor='w', pady=1)
+            lab_var = tk.BooleanVar(value=k == 'to_lab')
+            if k in ('term_mice', 'to_lab'):
+                ttk.Checkbutton(w, variable=lab_var, text='Alive - taken to my lab animal house (not terminated; '
+                                                          'the facility cage is freed)').pack(anchor='w', padx=12,
+                                                                                              pady=(8, 0))
             bb = ttk.Frame(w)
             bb.pack(fill='x', padx=12, pady=10)
 
@@ -5965,6 +6033,9 @@ def run_gui(path=None):
                     swaps.append((o, i, sub))
                 for o, old, new in swaps:
                     set_row_ids(o, [new if x == old else x for x in row_ids(o)])
+                if k in ('term_mice', 'to_lab'):
+                    ch['kind'] = 'to_lab' if lab_var.get() else 'term_mice'
+                    ch['what'] = ('To my lab animal house (alive)' if lab_var.get() else 'Taken out (kivitel)') + ':'
                 set_row_ids(ch, ids)
                 ch['apply'] = True
                 w.destroy()
@@ -5995,7 +6066,7 @@ def run_gui(path=None):
             if not todo:
                 d.destroy()
                 return
-            n_t = sum(1 for ch in todo if ch['kind'] not in ('move', 'new_pair'))
+            n_t = sum(1 for ch in todo if ch['kind'] not in ('move', 'new_pair', 'to_lab'))
             n_p = sum(1 for ch in todo if ch['kind'] == 'new_pair')
             if not messagebox.askyesno('Apply', f'Apply {len(todo)} change(s)?' +
                                        (f' {n_t} of them terminate animals.' if n_t else '') +
