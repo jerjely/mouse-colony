@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.8.1'
+VERSION = '2.8.2'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -4617,15 +4617,25 @@ def run_gui(path=None):
     def undo_selected_term():
         sel = term_tree.selection()
         if not sel:
-            return messagebox.showinfo('Undo termination', 'Select a row in the Terminated list first.')
-        t = term_map[term_tree.index(sel[0])]
-        if not messagebox.askyesno('Undo termination', f"Undo: {t['animal']} from {col.card_name(t['cage'])}, "
-                                   f"{fmt_date(t['date'])} ({t['outcome']})?\n\nThe mice become alive again in "
-                                   f"{col.card_name(t['cage'])} and this history row is removed."):
+            return messagebox.showinfo('Undo termination', 'Select one or more rows in the Terminated list first.')
+        col = state['col']
+        rows = [term_map[term_tree.index(x)] for x in sel]
+        text = '\n'.join(f"  {t['animal']} - {col.card_name(t['cage'])}, {fmt_date(t['date'])} ({t['outcome']})"
+                         for t in rows)
+        if not messagebox.askyesno('Undo termination', f'Undo these terminations?\n\n{text}\n\nThe mice become alive '
+                                                       'again in their cages and these history rows are removed.'):
             return
-        ids = col.undo_termination(t)
+        done, problems = [], []
+        for t in sorted(rows, key=lambda r: -r['row']):
+            try:
+                done += col.undo_termination(t)
+            except ValueError as e:
+                problems.append(f"{t['animal']}: {e}")
+            col.load()
         refresh_all()
-        messagebox.showinfo('Undo termination', f"{', '.join(ids)} are back in {col.card_name(t['cage'])}.")
+        msg = (f"{', '.join(done)} are alive again." if done else '') + (
+            '\n\nNot undone:\n' + '\n'.join(problems) if problems else '')
+        messagebox.showinfo('Undo termination', msg.strip())
 
     @guard
     def term_for_selected_cage():
