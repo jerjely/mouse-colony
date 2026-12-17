@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.8.0'
+VERSION = '2.8.1'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -2054,6 +2054,34 @@ class Colony:
             self._sync_count(wb, c)
         self._save(wb)
 
+    def undo_termination(self, t):
+        """Undo a termination recorded by mistake (a history row of individual mice, e.g. M0172 (L)): the mice are
+        alive again in the cage they were taken from, and the history row is emptied. Returns the mouse IDs."""
+        ids = re.findall(r'\bM\d{3,}\b', t['animal'])
+        mice = [self.mice[i] for i in ids if i in self.mice and self.mice[i]['status'] == 'Terminated']
+        if not mice:
+            raise ValueError('Only terminations of individual mice (M-numbers) can be undone here.')
+        if any(m['breeder'] for m in mice):
+            raise ValueError('This mouse was a breeder - correct it on the Breeders and Terminated sheets by hand.')
+        cage = mice[0]['cage']
+        others = [m for m in self.mice_in(cage) if m['line'] != mice[0]['line'] or m['sex'] != mice[0]['sex']]
+        if self.active_pair(cage) or others:
+            raise ValueError(f'{self.card_name(cage)} now holds other animals, so the mice cannot simply go back '
+                             'there - correct it by hand.')
+        wb = self._open_for_write()
+        for m in mice:
+            m['status'], m['since'] = 'Alive', None
+            self._write_mouse(wb['Mice'], m)
+        ws = wb['Terminated']
+        for c in range(1, 18):
+            ws.cell(t['row'], c).value = None
+        m0 = mice[0]
+        self._set_cage(wb['Cages'], cage, line=m0['line'], sex=m0['sex'], birth=m0['birth'], sire=m0['sire'] or None,
+                       dam=m0['dam'] or None)
+        self._sync_count(wb, cage)
+        self._save(wb)
+        return [m['id'] for m in mice]
+
     def terminate_cage(self, cage, n, date, outcome, reason='', project='', person='', notes=''):
         """Remove n animals from a stock cage into the termination history."""
         mice = self.mice_in(cage)
@@ -3716,8 +3744,11 @@ def run_gui(path=None):
     hb.pack(fill='x', pady=4)
     ttk.Button(hb, text='Delete selected procedure (mistake)', command=lambda: delete_selected_proc()).pack(
         side='left')
-    ttk.Label(hb, text='  Terminations are permanent records - correct them in the Terminated sheet if needed.',
+    ttk.Button(hb, text='Undo selected termination (mistake)', command=lambda: undo_selected_term()).pack(
+        side='left', padx=6)
+    ttk.Label(hb, text='  Undo puts the mice of the selected Terminated row back alive in their cage.',
               foreground=THEME['mute']).pack(side='left')
+    term_map = []
     proc_rows = {}
 
     # ---------- Pairing check ----------
@@ -4583,6 +4614,20 @@ def run_gui(path=None):
             procedure_dialog(cage=c['cage'], preselect=selected_mice())
 
     @guard
+    def undo_selected_term():
+        sel = term_tree.selection()
+        if not sel:
+            return messagebox.showinfo('Undo termination', 'Select a row in the Terminated list first.')
+        t = term_map[term_tree.index(sel[0])]
+        if not messagebox.askyesno('Undo termination', f"Undo: {t['animal']} from {col.card_name(t['cage'])}, "
+                                   f"{fmt_date(t['date'])} ({t['outcome']})?\n\nThe mice become alive again in "
+                                   f"{col.card_name(t['cage'])} and this history row is removed."):
+            return
+        ids = col.undo_termination(t)
+        refresh_all()
+        messagebox.showinfo('Undo termination', f"{', '.join(ids)} are back in {col.card_name(t['cage'])}.")
+
+    @guard
     def term_for_selected_cage():
         c = _sel_cage_or_msg()
         if c:
@@ -4796,6 +4841,10 @@ def run_gui(path=None):
                 n_mice += t['n'] or 0
                 by_outcome[t['outcome']] = by_outcome.get(t['outcome'], 0) + (t['n'] or 0)
         fill(term_tree, trows)
+        term_map[:] = [t for t in sorted(col.terminated, key=lambda x: x['date'] or dt.date.min, reverse=True)
+                       if keep(t, (fmt_date(t['date']), col.card_name(t['cage']), t['animal'], t['line'], t['sex'],
+                                   t['n'], fmt_age(t['age']) if isinstance(t['age'], (int, float)) else '',
+                                   t['outcome'], t['reason'], t['project'], t['person'], t['gt'], t['procs']))]
         prows = []
         proc_rows.clear()
         alive_cohorts = {(c['cage'], c['birth']) for c in col.cages if c['count']}
