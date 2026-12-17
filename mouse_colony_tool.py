@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.9.0'
+VERSION = '2.10.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -1199,7 +1199,8 @@ class Colony:
                 if not any(r):
                     continue
                 self.procedures.append(dict(row=i, date=_d(r[0]), cage=_s(r[1]), animal=_s(r[2]), line=_s(r[3]),
-                                            sex=_s(r[4]), n=r[5], birth=_d(r[6]), proc=_s(r[7]),
+                                            sex=_s(r[4]), n=int(r[5]) if isinstance(r[5], (int, float)) else r[5],
+                                            birth=_d(r[6]), proc=_s(r[7]),
                                             details=_s(r[8]), person=_s(r[9]), notes=_s(r[10])))
         self.terminated = []
         if 'Terminated' in wb.sheetnames:
@@ -1207,7 +1208,7 @@ class Colony:
                 if not any(r):
                     continue
                 self.terminated.append(dict(row=i, date=_d(r[0]), cage=_s(r[1]), animal=_s(r[2]), line=_s(r[3]),
-                                            sex=_s(r[4]), n=r[5] if isinstance(r[5], (int, float)) else 0,
+                                            sex=_s(r[4]), n=int(r[5]) if isinstance(r[5], (int, float)) else 0,
                                             birth=_d(r[6]), age=r[7], outcome=_s(r[8]), reason=_s(r[9]),
                                             project=_s(r[10]), person=_s(r[11]), sire=_s(r[12]),
                                             dam=_s(r[13]), gt=_s(r[14]), procs=_s(r[15]), notes=_s(r[16])))
@@ -3452,6 +3453,127 @@ def run_gui(path=None):
         s = s.strip().replace('.', '-').strip('-')
         return dt.datetime.strptime(s, '%Y-%m-%d') if s else None
 
+    cal_state = {'pop': None}
+
+    def close_calendar(_=None):
+        pop = cal_state['pop']
+        cal_state['pop'] = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+
+    def open_calendar(entry, on_pick=None):
+        """Month calendar under a date field. Clicking a day writes yyyy-mm-dd into the field; typing still works."""
+        close_calendar()
+        try:
+            cur = parse_date(entry.get().split(',')[-1]) if entry.get().strip() else None
+        except ValueError:
+            cur = None
+        cur = cur.date() if cur else dt.date.today()
+        view = [cur.year, cur.month]
+        top = entry.winfo_toplevel()
+        pop = tk.Toplevel(top)
+        pop.overrideredirect(True)
+        pop.configure(bg=THEME['line2'])
+        cal_state['pop'] = pop
+        body = tk.Frame(pop, bg=THEME['panel'], padx=6, pady=6)
+        body.pack(padx=1, pady=1)
+        font = ('Segoe UI', 10) if sys.platform.startswith('win') else ('TkDefaultFont', 10)
+
+        def lab(parent, text, cmd=None, **kw):
+            w = tk.Label(parent, text=text, bg=kw.pop('bg', THEME['panel']), fg=kw.pop('fg', THEME['ink']),
+                         font=kw.pop('font', font), cursor='hand2' if cmd else '', **kw)
+            if cmd:
+                w.bind('<Button-1>', lambda e: cmd())
+                bg0 = w.cget('bg')
+                w.bind('<Enter>', lambda e: w.configure(bg=THEME['hover']) if w.cget('bg') == bg0 else None)
+                w.bind('<Leave>', lambda e: w.configure(bg=bg0))
+            return w
+
+        def pick(d):
+            entry.delete(0, 'end')
+            entry.insert(0, d.isoformat())
+            close_calendar()
+            entry.focus_set()
+            entry.icursor('end')
+            if on_pick:
+                on_pick()
+
+        def shift(months):
+            y, m = view[0], view[1] + months
+            y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+            view[:] = [y, m]
+            draw()
+
+        def draw():
+            for w in body.winfo_children():
+                w.destroy()
+            hd = tk.Frame(body, bg=THEME['panel'])
+            hd.pack(fill='x')
+            lab(hd, ' « ', lambda: shift(-12)).pack(side='left')
+            lab(hd, ' ‹ ', lambda: shift(-1)).pack(side='left')
+            lab(hd, dt.date(view[0], view[1], 1).strftime('%B %Y'), font=(font[0], 10, 'bold')).pack(
+                side='left', expand=True)
+            lab(hd, ' » ', lambda: shift(12)).pack(side='right')
+            lab(hd, ' › ', lambda: shift(1)).pack(side='right')
+            grid = tk.Frame(body, bg=THEME['panel'])
+            grid.pack(pady=(4, 2))
+            for i, n in enumerate(['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']):
+                lab(grid, n, fg=THEME['mute'], width=3).grid(row=0, column=i)
+            first = dt.date(view[0], view[1], 1)
+            d = first - dt.timedelta(days=first.weekday())
+            today = dt.date.today()
+            for r in range(1, 7):
+                for c in range(7):
+                    kw = dict(width=3, pady=2)
+                    if d == cur:
+                        kw.update(bg=THEME['blue'], fg='#ffffff')
+                    elif d == today:
+                        kw.update(fg=THEME['blue'], font=(font[0], 10, 'bold'))
+                    elif d.month != view[1]:
+                        kw.update(fg=THEME['dim'])
+                    lab(grid, str(d.day), (lambda d=d: pick(d)), **kw).grid(row=r, column=c, padx=1, pady=1)
+                    d += dt.timedelta(days=1)
+            ft = tk.Frame(body, bg=THEME['panel'])
+            ft.pack(fill='x', pady=(2, 0))
+            lab(ft, 'Today', lambda: pick(today), fg=THEME['blue']).pack(side='left', padx=2)
+            lab(ft, 'Close', close_calendar, fg=THEME['mute']).pack(side='right', padx=2)
+        draw()
+        pop.update_idletasks()
+        x, y = entry.winfo_rootx(), entry.winfo_rooty() + entry.winfo_height() + 2
+        if y + pop.winfo_reqheight() > entry.winfo_screenheight():
+            y = entry.winfo_rooty() - pop.winfo_reqheight() - 2
+        pop.geometry(f'+{x}+{y}')
+        pop.lift()
+        pop.bind('<Escape>', close_calendar)
+
+    def date_field(entry, on_pick=None):
+        """Make an Entry a date field: a click opens the calendar, typing closes it, leaving the field closes it."""
+        def click(_=None):
+            if cal_state['pop'] is not None:
+                close_calendar()
+            else:
+                entry.after(10, lambda: open_calendar(entry, on_pick))
+        entry.bind('<Button-1>', click, add='+')
+        entry.bind('<Key>', lambda e: close_calendar() if e.keysym not in ('Shift_L', 'Shift_R') else None, add='+')
+        def left(_=None):
+            pop = cal_state['pop']
+            if pop is None:
+                return
+            try:
+                fw = entry.focus_get()
+            except (KeyError, tk.TclError):
+                fw = None
+            if fw is entry or (fw is not None and str(fw).startswith(str(pop))):
+                return
+            close_calendar()
+        entry.bind('<FocusOut>', lambda e: entry.after(150, left), add='+')
+        entry.bind('<Destroy>', close_calendar, add='+')
+        entry.bind('<Escape>', close_calendar, add='+')
+        return entry
+
     def make_tree(parent, cols, widths, height=12, show='headings'):
         frame = ttk.Frame(parent)
         tree = ttk.Treeview(frame, columns=cols, show=show, height=height)
@@ -3718,27 +3840,68 @@ def run_gui(path=None):
     hif = ttk.Frame(hi)
     hif.pack(fill='x')
     ttk.Label(hif, text='Line').pack(side='left')
-    h_line = ttk.Combobox(hif, width=24, state='readonly')
+    h_line = ttk.Combobox(hif, width=20, state='readonly')
     h_line.pack(side='left', padx=(2, 8))
+    ttk.Label(hif, text='Period').pack(side='left')
+    h_period = ttk.Combobox(hif, width=13, state='readonly',
+                            values=['All time', 'This month', 'Last month', 'Last 3 months', 'Last 6 months',
+                                    'This year', 'Last year', 'Custom'])
+    h_period.set('All time')
+    h_period.pack(side='left', padx=(2, 8))
     ttk.Label(hif, text='From').pack(side='left')
     h_from = ttk.Entry(hif, width=11)
     h_from.pack(side='left', padx=(2, 4))
     ttk.Label(hif, text='to').pack(side='left')
     h_to = ttk.Entry(hif, width=11)
     h_to.pack(side='left', padx=(2, 8))
+
+    def custom_dates():
+        h_period.set('Custom')
+        refresh_history()
+    date_field(h_from, custom_dates)
+    date_field(h_to, custom_dates)
+    for _e in (h_from, h_to):
+        _e.bind('<Return>', lambda e: custom_dates())
+
+    def set_period(_=None):
+        t = dt.date.today()
+        k = h_period.get()
+        first = t.replace(day=1)
+
+        def back(months):
+            y, m = first.year, first.month - months
+            y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+            return dt.date(y, m, 1)
+        d0, d1 = {'This month': (first, t), 'Last month': (back(1), first - dt.timedelta(days=1)),
+                  'Last 3 months': (back(2), t), 'Last 6 months': (back(5), t),
+                  'This year': (dt.date(t.year, 1, 1), t),
+                  'Last year': (dt.date(t.year - 1, 1, 1), dt.date(t.year - 1, 12, 31))}.get(k, (None, None))
+        if k == 'Custom':
+            return
+        for e_, v_ in ((h_from, d0), (h_to, d1)):
+            e_.delete(0, 'end')
+            if v_:
+                e_.insert(0, v_.isoformat())
+        refresh_history()
+    h_period.bind('<<ComboboxSelected>>', set_period)
     ttk.Label(hif, text='Search').pack(side='left')
     h_search = tk.StringVar()
-    ttk.Entry(hif, textvariable=h_search, width=18).pack(side='left', padx=(2, 8))
+    ttk.Entry(hif, textvariable=h_search, width=14).pack(side='left', padx=(2, 8))
     ttk.Button(hif, text='Apply', style='Accent.TButton', command=lambda: refresh_history()).pack(side='left')
     ttk.Button(hif, text='Clear filters', command=lambda: clear_history_filters()).pack(side='left', padx=4)
+    ttk.Button(hif, text='Export list...', command=lambda: export_history()).pack(side='left')
     h_line.bind('<<ComboboxSelected>>', lambda e: refresh_history())
     h_search.trace_add('write', lambda *a: refresh_history())
     h_total = tk.StringVar()
-    ttk.Label(hi, textvariable=h_total, style='Section.TLabel').pack(anchor='w', pady=(6, 2))
-    htf, term_tree = make_tree(hi, ['Date', 'Cage', 'Animal', 'Line', 'Sex', 'Mice', 'Age', 'Outcome',
-                                    'Reason / use', 'Project', 'Person', 'Genotype', 'Procedures done'],
-                               [85, 62, 70, 150, 36, 40, 58, 160, 140, 90, 80, 150, 330], height=9)
+    ttk.Label(hi, textvariable=h_total, style='Section.TLabel').pack(anchor='w', pady=(6, 0))
+    h_lines = tk.StringVar()
+    ttk.Label(hi, textvariable=h_lines, foreground=THEME['mute']).pack(anchor='w', pady=(0, 2))
+    htf, term_tree = make_tree(hi, ['Date', 'Cage', 'Animal', 'Line', 'Sex', 'Mice', 'Born', 'Age', 'Genotype',
+                                    'Outcome', 'Reason / use', 'Person', 'Project', 'Parents', 'Procedures done',
+                                    'Notes'],
+                               [85, 70, 110, 150, 36, 40, 85, 58, 170, 170, 150, 100, 90, 90, 330, 200], height=9)
     htf.pack(fill='both', expand=True)
+    term_tree.bind('<Double-1>', lambda e: termination_details())
     ttk.Label(hi, text='Procedure log', style='Section.TLabel').pack(anchor='w', pady=(8, 0))
     hpf, proc_tree = make_tree(hi, ['Date', 'Cage', 'Animal', 'Line', 'Mice', 'Procedure', 'Details', 'Person',
                                     'Notes', 'Still alive?'],
@@ -3750,9 +3913,9 @@ def run_gui(path=None):
         side='left')
     ttk.Button(hb, text='Undo selected termination (mistake)', command=lambda: undo_selected_term()).pack(
         side='left', padx=6)
-    ttk.Label(hb, text='  Undo puts the mice of the selected Terminated row back alive in their cage.',
-              foreground=THEME['mute']).pack(side='left')
-    term_map = []
+    ttk.Label(hb, text='  Double-click a termination for all its details. Undo puts the mice of the selected '
+                       'row back alive in their cage.', foreground=THEME['mute']).pack(side='left')
+    term_map = {}
     proc_rows = {}
 
     # ---------- Pairing check ----------
@@ -3843,6 +4006,8 @@ def run_gui(path=None):
     ttk.Label(wl, textvariable=wl_exp, foreground=THEME['info_ink'], wraplength=620, justify='left').grid(
         row=10, column=1, sticky='w', pady=(2, 0))
     wl_weaned.insert(0, dt.date.today().isoformat())
+    date_field(wl_born)
+    date_field(wl_weaned)
     ttk.Button(wl, text='Save litter', style='Accent.TButton', command=lambda: save_litter()).grid(row=11, column=1, sticky='w', pady=8)
 
     def on_pair_pick(_=None):
@@ -4333,6 +4498,8 @@ def run_gui(path=None):
                 w.set(c[k] if c else '')
             else:
                 w = ttk.Entry(d, width=40 if k == 'note' else 14)
+                if k == 'birth':
+                    date_field(w)
                 v = (fmt_date(c['birth']) if k == 'birth' else c[k]) if c else ''
                 if k == 'count' and not new:
                     v = 0
@@ -4473,6 +4640,7 @@ def run_gui(path=None):
                 w = ttk.Entry(d, width=44 if k in ('details', 'notes') else 14)
             if k == 'date':
                 w.insert(0, dt.date.today().isoformat())
+                date_field(w)
             w.grid(row=r, column=1, sticky='w', padx=10)
             ent[k] = w
             r += 1
@@ -4561,6 +4729,7 @@ def run_gui(path=None):
                 w = ttk.Entry(d, width=44 if k in ('reason', 'notes') else 14)
             if k == 'date':
                 w.insert(0, dt.date.today().isoformat())
+                date_field(w)
             w.grid(row=r, column=1, sticky='w', padx=10)
             ent[k] = w
             r += 1
@@ -4655,7 +4824,7 @@ def run_gui(path=None):
         if not sel:
             return messagebox.showinfo('Undo termination', 'Select one or more rows in the Terminated list first.')
         col = state['col']
-        rows = [term_map[term_tree.index(x)] for x in sel]
+        rows = [term_map[x] for x in sel if x in term_map]
         text = '\n'.join(f"  {t['animal']} - {col.card_name(t['cage'])}, {fmt_date(t['date'])} ({t['outcome']})"
                          for t in rows)
         if not messagebox.askyesno('Undo termination', f'Undo these terminations?\n\n{text}\n\nThe mice become alive '
@@ -4745,6 +4914,7 @@ def run_gui(path=None):
                 ttk.Entry(d, width=36 if k == 'notes' else 12)
             if k == 'date':
                 w.insert(0, dt.date.today().isoformat())
+                date_field(w)
             w.grid(row=r, column=1, columnspan=3, sticky='w', padx=6)
             ent[k] = w
             r += 1
@@ -4846,8 +5016,138 @@ def run_gui(path=None):
         if sel:
             terminate_dialog(ids=sel)
 
+    h_view = {'rows': [], 'procs': [], 'period': (None, None)}
+
+    def term_age(t):
+        a = t['age']
+        if not isinstance(a, (int, float)) and t['birth'] and t['date']:
+            a = (t['date'] - t['birth']).days
+        return a if isinstance(a, (int, float)) else None
+
+    def term_values(t):
+        col = state['col']
+        a = term_age(t)
+        return (fmt_date(t['date']), col.card_name(t['cage']), t['animal'], t['line'], t['sex'], t['n'] or '',
+                fmt_date(t['birth']), fmt_age(a) if a is not None else '', gt_pretty(t['gt']) if t['gt'] else '',
+                t['outcome'], t['reason'], t['person'], t['project'],
+                ' x '.join(x for x in (t['sire'], t['dam']) if x), t['procs'], t['notes'])
+
+    def termination_details():
+        sel = term_tree.selection()
+        if not sel or sel[0] not in term_map:
+            return
+        t = term_map[sel[0]]
+        col = state['col']
+        a = term_age(t)
+        d = tk.Toplevel(root)
+        d.title(f"Termination - {t['animal'] or col.card_name(t['cage'])}")
+        d.configure(bg=THEME['bg'])
+        f = ttk.Frame(d, padding=12)
+        f.pack(fill='both', expand=True)
+        rows_ = [('Date', fmt_date(t['date'])), ('Cage', col.card_name(t['cage'])), ('Animal', t['animal']),
+                 ('Line', t['line']), ('Sex', t['sex']), ('Mice', t['n']), ('Born', fmt_date(t['birth'])),
+                 ('Age', f"{fmt_age(a)} ({int(a)} days)" if a is not None else ''),
+                 ('Genotype', gt_pretty(t['gt']) if t['gt'] else ''), ('Outcome', t['outcome']),
+                 ('Reason / use', t['reason']), ('Project', t['project']), ('Person', t['person']),
+                 ('Sire', t['sire']), ('Dam', t['dam']),
+                 ('Procedures done', (t['procs'] or '').replace('; ', '\n')), ('Notes', t['notes'])]
+        for i, (k, v) in enumerate(rows_):
+            ttk.Label(f, text=k, foreground=THEME['mute']).grid(row=i, column=0, sticky='nw', padx=(0, 12), pady=2)
+            ttk.Label(f, text='' if v is None else str(v), wraplength=520, justify='left').grid(
+                row=i, column=1, sticky='w', pady=2)
+        ttk.Button(f, text='Close', command=d.destroy).grid(row=len(rows_), column=1, sticky='e', pady=(10, 0))
+        d.bind('<Escape>', lambda e: d.destroy())
+
+    @guard
+    def export_history():
+        col = state['col']
+        rows_ = h_view['rows']
+        if not rows_ and not h_view['procs']:
+            return messagebox.showinfo('Export', 'Nothing to export with these filters.')
+        d0, d1 = h_view['period']
+        tag = (f"{d0.isoformat() if d0 else 'start'}_to_{d1.isoformat() if d1 else dt.date.today().isoformat()}"
+               if (d0 or d1) else 'all')
+        path = filedialog.asksaveasfilename(defaultextension='.xlsx', filetypes=[('Excel', '*.xlsx')],
+                                            initialfile=f'Terminations_{tag}.xlsx')
+        if not path:
+            return
+        from openpyxl.styles import Font, PatternFill
+        wb = openpyxl.Workbook()
+        head_font, head_fill = Font(bold=True, color='FFFFFF'), PatternFill('solid', fgColor='1F3A5F')
+
+        def sheet(ws, head, data, widths):
+            ws.append(head)
+            for c in ws[1]:
+                c.font, c.fill = head_font, head_fill
+            for r in data:
+                ws.append(list(r))
+            for i, w_ in enumerate(widths, 1):
+                ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w_
+            ws.freeze_panes = 'A2'
+            if data:
+                ws.auto_filter.ref = ws.dimensions
+        ws = wb.active
+        ws.title = 'Terminations'
+        data = []
+        for t in rows_:
+            a = term_age(t)
+            data.append((t['date'], col.card_name(t['cage']), t['animal'], t['line'], t['sex'], t['n'], t['birth'],
+                         int(a) if a is not None else None, gt_pretty(t['gt']) if t['gt'] else '', t['outcome'],
+                         t['reason'], t['project'], t['person'], t['sire'], t['dam'], t['procs'], t['notes']))
+        sheet(ws, ['Date', 'Cage', 'Animal', 'Line', 'Sex', 'Mice', 'Born', 'Age (days)', 'Genotype', 'Outcome',
+                   'Reason / use', 'Project', 'Person', 'Sire', 'Dam', 'Procedures done', 'Notes'], data,
+              [12, 10, 16, 24, 6, 6, 12, 10, 28, 28, 28, 16, 16, 9, 9, 60, 30])
+        for r in ws.iter_rows(min_row=2):
+            for c in (r[0], r[6]):
+                c.number_format = 'yyyy-mm-dd'
+        sm = wb.create_sheet('Summary')
+        sm.append([f"Terminations {('from ' + fmt_date(d0)) if d0 else ''} {('to ' + fmt_date(d1)) if d1 else ''}"
+                   .strip() + f"  (exported {dt.date.today().isoformat()})"])
+        sm['A1'].font = Font(bold=True, size=12)
+        sm.append([])
+        for title, key in (('Outcome', 'outcome'), ('Line', 'line'), ('Reason / use', 'reason'),
+                           ('Person', 'person'), ('Genotype', 'gt')):
+            cnt = {}
+            for t in rows_:
+                k_ = (gt_pretty(t[key]) if key == 'gt' else t[key]) or '(none)'
+                cnt[k_] = cnt.get(k_, [0, 0])
+                cnt[k_][0] += t['n'] or 0
+                cnt[k_][1] += 1
+            sm.append([title, 'Mice', 'Records'])
+            for c in sm[sm.max_row]:
+                c.font, c.fill = head_font, head_fill
+            for k_, (n_, r_) in sorted(cnt.items(), key=lambda x: -x[1][0]):
+                sm.append([k_, n_, r_])
+            sm.append(['Total', sum(v[0] for v in cnt.values()), sum(v[1] for v in cnt.values())])
+            sm.cell(sm.max_row, 1).font = Font(bold=True)
+            sm.append([])
+        sm.column_dimensions['A'].width = 40
+        pr = wb.create_sheet('Procedures')
+        sheet(pr, ['Date', 'Cage', 'Animal', 'Line', 'Mice', 'Procedure', 'Details', 'Person', 'Notes',
+                   'Still alive?'],
+              [(p['date'], col.card_name(p['cage']), p['animal'], p['line'], p['n'], p['proc'], p['details'],
+                p['person'], p['notes'], alive) for p, alive in h_view['procs']],
+              [12, 10, 16, 24, 6, 20, 40, 16, 30, 10])
+        for r in pr.iter_rows(min_row=2):
+            r[0].number_format = 'yyyy-mm-dd'
+        try:
+            wb.save(path)
+        except PermissionError:
+            return messagebox.showerror('Export', f'Could not write {path}.\nIs it open in Excel?')
+        if messagebox.askyesno('Export', f'Saved {len(rows_)} terminations and {len(h_view["procs"])} procedures '
+                                         f'to\n{path}\n\nOpen it now?'):
+            try:
+                if sys.platform.startswith('win'):
+                    os.startfile(path)
+                else:
+                    import subprocess
+                    subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', path])
+            except Exception:
+                pass
+
     def clear_history_filters(refresh=True):
         h_line.set('(all)')
+        h_period.set('All time')
         h_from.delete(0, 'end')
         h_to.delete(0, 'end')
         h_search.set('')
@@ -4877,26 +5177,36 @@ def run_gui(path=None):
                 return False
             hay = ' '.join(str(v) for v in vals).lower() + ' ' + x['cage'].lower()
             return not q or q in hay
-        trows, by_outcome, n_mice = [], {}, 0
+        trows, by_outcome, by_line, n_mice = [], {}, {}, 0
         for t in sorted(col.terminated, key=lambda x: x['date'] or dt.date.min, reverse=True):
-            vals = (fmt_date(t['date']), col.card_name(t['cage']), t['animal'], t['line'], t['sex'], t['n'],
-                    fmt_age(t['age']) if isinstance(t['age'], (int, float)) else '', t['outcome'], t['reason'],
-                    t['project'], t['person'], t['gt'], t['procs'])
+            vals = term_values(t)
             if keep(t, vals):
-                trows.append((vals, 'Terminated'))
+                trows.append((t, vals))
                 n_mice += t['n'] or 0
                 by_outcome[t['outcome']] = by_outcome.get(t['outcome'], 0) + (t['n'] or 0)
-        fill(term_tree, trows)
-        term_map[:] = [t for t in sorted(col.terminated, key=lambda x: x['date'] or dt.date.min, reverse=True)
-                       if keep(t, (fmt_date(t['date']), col.card_name(t['cage']), t['animal'], t['line'], t['sex'],
-                                   t['n'], fmt_age(t['age']) if isinstance(t['age'], (int, float)) else '',
-                                   t['outcome'], t['reason'], t['project'], t['person'], t['gt'], t['procs']))]
+                by_line[t['line'] or '(no line)'] = by_line.get(t['line'] or '(no line)', 0) + (t['n'] or 0)
+        term_tree.delete(*term_tree.get_children())
+        term_map.clear()
+        for t, vals in trows:
+            term_map[term_tree.insert('', 'end', values=vals, tags=('Terminated',))] = t
+        h_view['rows'] = [t for t, _ in trows]
+        h_lines.set(('By line: ' + ', '.join(f'{k} {v}' for k, v in sorted(by_line.items(), key=lambda x: -x[1])))
+                    if by_line else '')
         prows = []
+        h_view['procs'] = []
+        h_view['period'] = (d0, d1)
         proc_rows.clear()
         alive_cohorts = {(c['cage'], c['birth']) for c in col.cages if c['count']}
         for p in sorted(col.procedures, key=lambda x: x['date'] or dt.date.min, reverse=True):
             if p['animal']:
-                alive = 'yes' if col.breeders.get(p['animal'], {}).get('status') != 'Terminated' else 'no'
+                st_ = []
+                for a_ in col._ids(p['animal']):
+                    if a_ in col.breeders:
+                        st_.append(col.breeders[a_].get('status') != 'Terminated')
+                    elif a_ in col.mice:
+                        st_.append(col.mice[a_].get('status', 'Alive') == 'Alive')
+                alive = '?' if not st_ else 'yes' if all(st_) else 'no' if not any(st_) else \
+                    f'{sum(st_)} of {len(st_)}'
             elif p['sex'] == 'pair':
                 alive = 'yes' if col.active_pair(p['cage']) else '-'
             else:
@@ -4905,10 +5215,12 @@ def run_gui(path=None):
                     p['details'], p['person'], p['notes'], alive)
             if keep(p, vals):
                 prows.append((vals, 'proc', p['row']))
+                h_view['procs'].append((p, alive))
         fill(proc_tree, [(v, t) for v, t, _ in prows])
         for iid, (_, _, row) in zip(proc_tree.get_children(), prows):
             proc_rows[iid] = row
-        h_total.set(f'{n_mice} mice in {len(trows)} termination records' +
+        period = (f"{fmt_date(d0) if d0 else 'start'} to {fmt_date(d1) if d1 else 'today'}: ") if (d0 or d1) else ''
+        h_total.set(period + f'{n_mice} mice in {len(trows)} termination records' +
                     (('   (' + ', '.join(f'{k}: {v}' for k, v in sorted(by_outcome.items(), key=lambda x: -x[1]))
                       + ')') if by_outcome else '') + f'   |   {len(prows)} procedures')
 
@@ -6207,11 +6519,11 @@ def run_gui(path=None):
         w['as'] = lab('Törzs as written', ttk.Entry(f, width=30))
         w['sex'] = lab('Nem (sex)', ttk.Combobox(f, values=['M', 'F'], width=4, state='readonly'))
         w['count'] = lab('Egerek száma (count)', ttk.Entry(f, width=6))
-        w['birth'] = lab('Születés ideje (born)', ttk.Entry(f, width=14))
+        w['birth'] = lab('Születés ideje (born)', date_field(ttk.Entry(f, width=14)))
         w['males'] = lab('Pair: male birth date(s)', ttk.Entry(f, width=30))
         w['females'] = lab('Pair: female birth date(s)', ttk.Entry(f, width=30))
         w['origin'] = lab('Származási hely (origin)', ttk.Combobox(f, values=names, width=12))
-        w['arrived'] = lab('Behozatal ideje (arrived)', ttk.Entry(f, width=14))
+        w['arrived'] = lab('Behozatal ideje (arrived)', date_field(ttk.Entry(f, width=14)))
         w['notes'] = lab('Notes / procedure', ttk.Entry(f, width=40))
         unsure_fr = ttk.Frame(f)
         unsure = {k: tk.BooleanVar() for k in ('line', 'sex', 'count', 'birth')}
@@ -6434,6 +6746,7 @@ def run_gui(path=None):
         ttk.Label(d, text='Set up (yyyy-mm-dd)').grid(row=3, column=0, sticky='w', padx=10)
         setup_e = ttk.Entry(d, width=14)
         setup_e.insert(0, dt.date.today().isoformat())
+        date_field(setup_e)
         setup_e.grid(row=3, column=1, sticky='w')
         ttk.Label(d, text='Animals from stock cages get new IDs (B###) and the cage count goes down by one.',
                   foreground=THEME['mute']).grid(row=4, column=0, columnspan=2, padx=10, pady=6, sticky='w')
@@ -6512,6 +6825,8 @@ def run_gui(path=None):
         for i, ((lab, kind, vals), k) in enumerate(zip(fields, keys)):
             ttk.Label(d, text=lab).grid(row=i, column=0, sticky='w', padx=10, pady=3)
             w = ttk.Combobox(d, values=vals, width=30) if kind == 'combo' else ttk.Entry(d, width=33)
+            if k == 'birth':
+                date_field(w)
             val = fmt_date(b[k]) if k == 'birth' else b[k]
             if kind == 'combo':
                 w.set(val)

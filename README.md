@@ -45,6 +45,15 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## Calendar for dates; termination lists by period (version 2.10)
+
+- Every date field opens a small calendar when you click it (‹ › month, « » year, Today). Typing a date still works.
+- History tab:
+  - **Period**: This month, Last month, Last 3 / 6 months, This year, Last year, or Custom (pick From / to).
+  - The list shows born date, age, genotype, outcome, reason, person, project, parents, procedures and notes, with totals by outcome and by line.
+  - Double-click a termination to see all of its details.
+  - **Export list...** saves the filtered terminations to Excel, with a Summary sheet (by outcome, line, reason, person and genotype) and the procedures of the same period.
+
 ## Searching by procedure (version 2.9, phone app 1.5)
 
 - Desktop, All mice tab: the new **Procedure** list shows only the mice and cages that had that procedure (or "(any procedure)"). Each mouse's status shows the date, details and person.
