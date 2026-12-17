@@ -45,6 +45,12 @@ updating never overwrites it. To use a shared copy (OneDrive, network drive), cl
 Every save from the program first copies the workbook to a `backups` folder next to it.
 Close the workbook in Excel before saving from the program.
 
+## Searching by procedure (version 2.9, phone app 1.5)
+
+- Desktop, All mice tab: the new **Procedure** list shows only the mice and cages that had that procedure (or "(any procedure)"). Each mouse's status shows the date, details and person.
+- The **Search** box also searches procedure details, so typing a virus name (e.g. `ChR2`), a person or a target finds the animals.
+- Phone, Cages tab: a **Procedure** selector under Sort, and the search box also finds procedure details. Matching procedures are listed under each cage in blue.
+
 ## Animals taken to my lab animal house (version 2.8)
 
 Mice taken out of the facility alive (kivitel on the log) but kept in the lab's own animal room - for a virus

@@ -19,7 +19,7 @@ import sys
 import openpyxl
 
 APP_NAME = 'Mouse Colony'
-VERSION = '2.8.2'
+VERSION = '2.9.0'
 WORKBOOK_NAME = 'Volgyi_mice_colony.xlsx'
 
 
@@ -3637,6 +3637,10 @@ def run_gui(path=None):
                                    'Needs genotyping', 'Needs attention'])
     am_kind.set('(all)')
     am_kind.pack(side='left', padx=(2, 8))
+    ttk.Label(amf, text='Procedure').pack(side='left')
+    am_proc = ttk.Combobox(amf, width=20, state='readonly', values=['(any)'])
+    am_proc.set('(any)')
+    am_proc.pack(side='left', padx=(2, 8))
     ttk.Label(amf, text='Search').pack(side='left')
     am_search = tk.StringVar()
     ttk.Entry(amf, textvariable=am_search, width=16).pack(side='left', padx=(2, 8))
@@ -3646,7 +3650,7 @@ def run_gui(path=None):
     am_open = tk.BooleanVar(value=True)
     ttk.Checkbutton(amf, text='Show each mouse', variable=am_open,
                     command=lambda: refresh_all_mice()).pack(side='left', padx=(6, 0))
-    for w in (am_rack, am_line, am_kind):
+    for w in (am_rack, am_line, am_kind, am_proc):
         w.bind('<<ComboboxSelected>>', lambda e: refresh_all_mice())
     am_search.trace_add('write', lambda *a: refresh_all_mice())
     am_total = tk.StringVar()
@@ -3898,6 +3902,9 @@ def run_gui(path=None):
         racks = sorted({col.rack(c['cage']) for c in col.cages})
         am_rack['values'] = ['(all)'] + racks
         am_line['values'] = ['(all)'] + lines
+        am_proc['values'] = ['(any)', '(any procedure)'] + sorted({p['proc'] for p in col.procedures if p['proc']})
+        if am_proc.get() not in am_proc['values']:
+            am_proc.set('(any)')
         for w in (am_rack, am_line):
             if not w.get():
                 w.set('(all)')
@@ -4136,6 +4143,14 @@ def run_gui(path=None):
             return
         rack, line, kind = am_rack.get(), am_line.get(), am_kind.get()
         q = am_search.get().strip().lower()
+        pq = am_proc.get()
+        pq = '' if pq in ('', '(any)') else pq
+
+        def pmatch(procs):
+            return [p for p in procs if pq == '(any procedure)' or p['proc'] == pq] if pq else procs
+
+        def ptext(procs):
+            return ' '.join(f"{p['proc']} {p['details']} {p['person']} {p.get('notes') or ''}" for p in procs).lower()
         rows_, per_line = [], {}
         am_rows.clear()
         n_cages = n_mice = n_m = n_f = n_pairs = 0
@@ -4163,6 +4178,17 @@ def run_gui(path=None):
             if kind == 'Needs genotyping' and not n_todo_c:
                 continue
             status_txt = r['status'] + (f' | {n_todo_c} to genotype' if n_todo_c else '')
+            if is_pair and r['pair']:
+                cage_procs = []
+                for b in col.pair_members(r['pair']):
+                    cage_procs += [p for p in col.procedures_for(animal=b) if p not in cage_procs]
+            elif not r['mice'] and r['birth']:
+                cage_procs = col.procedures_for(cage=r['cage'], birth=r['birth'])
+            else:
+                cage_procs = []
+            cage_hits = pmatch(cage_procs)
+            if pq and cage_hits:
+                status_txt += ' | ' + col.proc_summary(cage_hits[-1:])
             vals = (r['card'], r['line'], 'pair' if is_pair else r['sex'], r['count'] or '',
                     fmt_date(r['birth']) if not is_pair else '', fmt_age(r['age']), status_txt, r['animals'],
                     parents, gt_pretty(r['gt']), r['note'])
@@ -4175,15 +4201,24 @@ def run_gui(path=None):
                 st = 'ex-breeder ' + m['breeder'] if m['breeder'] else 'alive'
                 if todo:
                     st = 'NEEDS GENOTYPING'
-                if procs:
+                phits = pmatch(procs)
+                if pq and not phits:
+                    continue
+                qhits = [p for p in procs if q and q in ptext([p])]
+                if pq or qhits:
+                    st += ' | ' + col.proc_summary(phits if pq else qhits).replace('; ', ' | ')
+                elif procs:
                     st += f' | {len(procs)} procedure' + ('s' if len(procs) > 1 else '')
                 mv = (m['id'], m['line'], m['sex'], '', fmt_date(m['birth']), fmt_age(col.age(m['birth'])), st,
                       f"ear {m['mark']}", ' x '.join(x for x in col.parents('mouse:' + m['id']) if x),
                       gt_pretty(col.mouse_gt_text(m['id'])), m['notes'])
-                mrows.append((m['id'], mv, 'todo' if todo else 'mouse_proc' if procs else 'mouse'))
+                mrows.append((m['id'], mv, 'todo' if todo else 'mouse_proc' if procs else 'mouse', ptext(procs)))
+            if pq and not mrows and not cage_hits:
+                continue
             if q:
-                cage_hit = q in ' '.join(str(v) for v in vals).lower() + ' ' + r['cage'].lower()
-                hits = [x for x in mrows if q in ' '.join(str(v) for v in x[1]).lower()]
+                cage_hit = q in (' '.join(str(v) for v in vals).lower() + ' ' + r['cage'].lower() + ' '
+                                 + ptext(cage_procs))
+                hits = [x for x in mrows if q in ' '.join(str(v) for v in x[1]).lower() + ' ' + x[3]]
                 if not cage_hit and not hits:
                     continue
                 if not cage_hit:
@@ -4207,9 +4242,10 @@ def run_gui(path=None):
                 pl[5] += 1 if r['tag'] == 'Candidate' else 0
         am_tree.delete(*am_tree.get_children())
         for vals, tag, cage, mrows in rows_:
-            iid = am_tree.insert('', 'end', values=vals, tags=(tag,) if tag else (), open=am_open.get() or bool(q))
+            iid = am_tree.insert('', 'end', values=vals, tags=(tag,) if tag else (),
+                                 open=am_open.get() or bool(q) or bool(pq))
             am_rows[iid] = ('cage', cage)
-            for mid, mv, mtag in mrows:
+            for mid, mv, mtag, _pt in mrows:
                 ciid = am_tree.insert(iid, 'end', values=mv, tags=(mtag,))
                 am_rows[ciid] = ('mouse', mid)
         n_todo = sum(1 for m in col.mice if col.needs_genotyping(m))

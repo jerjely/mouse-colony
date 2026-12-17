@@ -92,7 +92,7 @@ h3{font-size:15px;margin:16px 0 6px}
    Mouse Colony - phone app. Reads and writes the same Google Sheet as the desktop program, in the same
    layout (sheets Breeders, Pairs, Cages, Mice, Lines, Settings, Procedures, Terminated, Imported events).
    ==================================================================================================== */
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 function clientIdFrom(t){ const m = String(t || '').replace(/\s+/g, '').match(/[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com/i); return m ? m[0].toLowerCase() : String(t || '').trim(); }
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets openid email';
 const GEMINI_DEFAULT_MODEL = 'gemini-3.8-flash', GEMINI_FALLBACK_MODEL = 'gemini-flash-latest';
@@ -336,6 +336,15 @@ class Colony {
   procsForMouse(id){ const m = this.mice[id];
     return this.procs.filter(p => p.animal.split(/[,\s]+/).includes(id) || (!p.animal && p.cage === m.cage && p.birth === m.birth && p.sex !== 'pair'))
       .sort((a, b) => (a.date || '').localeCompare(b.date || '')); }
+  procsForCage(cg){   // procedures on the animals living in this cage now (stock mice, cohort-level rows, or the pair's breeders)
+    const p = this.activePair(cg), out = [];
+    const add = x => { if (!out.includes(x)) out.push(x); };
+    for (const m of this.miceIn(cg)) this.procsForMouse(m.id).forEach(add);
+    const c = this.cage(cg);
+    if (c && c.birth) this.procs.filter(x => !x.animal && x.cage === cg && x.birth === c.birth && x.sex !== 'pair').forEach(add);
+    if (p) { const mem = this.members(p);
+      this.procs.filter(x => x.animal.split(/[,\s]+/).some(a => mem.includes(a)) || (!x.animal && x.sex === 'pair' && x.cage === cg)).forEach(add); }
+    return out.sort((a, b) => (a.date || '').localeCompare(b.date || '')); }
   nextMouseNum(){ return Math.max(0, ...Object.keys(this.mice).filter(x => /^M\d+$/.test(x)).map(x => +x.slice(1))) + 1; }
   firstFree(sheet){ const rows = this.v[sheet] || []; let r = 2; while (r - 1 < rows.length && S_((rows[r-1] || [])[0]) !== '') r++; return r; }
 }
@@ -860,10 +869,18 @@ function cagesView(){
   const q = filt.q.trim().toLowerCase(), racks = [...new Set(col.cages.map(c => (c.cage.match(/^(LAB|[IV]+[A-Z])/) || [''])[0]))].filter(Boolean);
   let list = col.cages.filter(c => filt.rack === 'all' || c.cage.startsWith(filt.rack) && (filt.rack === 'LAB' || /\d/.test(c.cage[filt.rack.length])));
   if (filt.empty !== true) list = list.filter(c => c.line || c.count || col.activePair(c.cage));
+  const procTxt = x => `${x.proc} ${x.details} ${x.person}`.toLowerCase();
+  const hitsOf = {};                      // cage -> the procedures that made it match (shown under the cage)
+  if (filt.proc && filt.proc !== '*' && !col.procs.some(x => x.proc === filt.proc)) filt.proc = '';
+  if (filt.proc) list = list.filter(c => { const h = col.procsForCage(c.cage).filter(x => filt.proc === '*' || x.proc === filt.proc);
+    if (h.length) hitsOf[c.cage] = h; return h.length > 0; });
   if (q) { const qq = normCage(q).toLowerCase();
     list = list.filter(c => { const p = col.activePair(c.cage);
-      return c.cage.toLowerCase().includes(qq) || cardName(c.cage).toLowerCase().includes(q) || (c.line || '').toLowerCase().includes(q) ||
-        col.miceIn(c.cage).some(m => m.id.toLowerCase() === q) || (p && col.members(p).some(x => x.toLowerCase() === q)); }); }
+      if (c.cage.toLowerCase().includes(qq) || cardName(c.cage).toLowerCase().includes(q) || (c.line || '').toLowerCase().includes(q) ||
+        col.miceIn(c.cage).some(m => m.id.toLowerCase() === q) || (p && col.members(p).some(x => x.toLowerCase() === q))) return true;
+      const h = (hitsOf[c.cage] || col.procsForCage(c.cage)).filter(x => procTxt(x).includes(q));
+      if (h.length) hitsOf[c.cage] = h; return h.length > 0; }); }
+  const procNames = [...new Set(col.procs.map(x => x.proc).filter(Boolean))].sort();
   const ageOf = c => { const p = col.activePair(c.cage); return p ? col.pairOldest(p) : col.age(c.birth); };
   if (filt.sort === 'old' || filt.sort === 'young') {   // cages without a birth date go last
     const dir = filt.sort === 'old' ? -1 : 1;
@@ -876,12 +893,17 @@ function cagesView(){
       sub = `${c.count ?? '?'} ${c.sex} · ${a === null ? 'no birth date' : months(a)}` + (mice.length ? ' · ' + mice.map(m => m.mark).join(', ') : '');
       right = todo ? `<span class="pill todo">${todo} to genotype</span>` : ''; }
     else sub = 'empty';
-    return `<div class="item" onclick="openCage('${c.cage}')"><div class="code">${esc(cardName(c.cage))}</div><div class="grow"><div>${esc(p ? p.line : c.line || '—')}</div><div class="sub">${esc(sub)}</div></div>${right}</div>`; }).join('');
-  return `<input type="search" placeholder="Search cage, line, mouse or breeder ID" value="${esc(filt.q)}" oninput="filt.q=this.value;store('mc_filt',filt);redrawList()">
+    const h = hitsOf[c.cage] || [];
+    const hl = h.slice(-3).reverse().map(x => `<div class="sub" style="color:var(--accent)">${esc(`${x.date || ''} ${x.proc}` + (x.details ? ` (${x.details})` : '') + (x.animal ? ` · ${x.animal}` : ''))}</div>`).join('')
+      + (h.length > 3 ? `<div class="sub">+${h.length - 3} more</div>` : '');
+    return `<div class="item" onclick="openCage('${c.cage}')"><div class="code">${esc(cardName(c.cage))}</div><div class="grow"><div>${esc(p ? p.line : c.line || '—')}</div><div class="sub">${esc(sub)}</div>${hl}</div>${right}</div>`; }).join('');
+  return `<input type="search" placeholder="Search cage, line, mouse, breeder ID or procedure (e.g. virus)" value="${esc(filt.q)}" oninput="filt.q=this.value;store('mc_filt',filt);redrawList()">
   <div class="chips" style="margin-top:8px">${['all', ...racks].map(r => `<button class="chip ${filt.rack === r ? 'on' : ''}" onclick="filt.rack='${r}';store('mc_filt',filt);render()">${r === 'all' ? 'All' : r === 'LAB' ? 'My animal house' : esc(r.replace(/^([IV]+)/, '$1/'))}</button>`).join('')}
   <button class="chip ${filt.empty ? 'on' : ''}" onclick="filt.empty=!filt.empty;store('mc_filt',filt);render()">Show empty</button></div>
   <div class="chips"><span class="sub" style="align-self:center">Sort:</span>${[['cage','Cage'],['old','Oldest first'],['young','Youngest first']].map(([k, l]) =>
     `<button class="chip ${(filt.sort || 'cage') === k ? 'on' : ''}" onclick="filt.sort='${k}';store('mc_filt',filt);render()">${l}</button>`).join('')}</div>
+  <div class="chips" style="align-items:center"><span class="sub">Procedure:</span><select style="width:auto;flex:1;padding:6px 10px" onchange="filt.proc=this.value;store('mc_filt',filt);render()">
+    ${[['', 'Any (no filter)'], ['*', 'Any procedure done'], ...procNames.map(n => [n, n])].map(([v, l]) => `<option value="${esc(v)}" ${(filt.proc || '') === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
   <div id="cageList" class="list">${items || '<div class="item muted">No cages match.</div>'}</div>`;
 }
 function redrawList(){ const el = $('#cageList'); if (!el) return; const tmp = document.createElement('div'); tmp.innerHTML = cagesView(); el.innerHTML = tmp.querySelector('#cageList').innerHTML; }
